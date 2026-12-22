@@ -1,0 +1,517 @@
+---
+title: "CareConnect SMART: power and sample size"
+subtitle: "Sequential multiple assignment randomised trial, binary 6-month retention"
+author: "Zhe Chen"
+date: "December 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+    theme: flatly
+    df_print: kable
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 5, dpi = 130)
+options(scipen = 999, digits = 4)
+library(knitr)
+```
+
+# The question
+
+## The SMART design
+
+```{r design-recap, echo=FALSE}
+kable(data.frame(
+  Stage = c("Enrolment", "Stage 1 (randomised 1:1)", "Tailoring variable",
+            "Stage 2 (randomised 1:1, callers only)", "Primary outcome"),
+  Values = c("Patients starting buprenorphine",
+             "$A_1 = 1$ patient-initiated outreach; $A_1 = 2$ proactive check-in",
+             "$R = 1$ if the patient calls back for a second prescription within 30 days",
+             "$A_2 = 1$ extended navigation; $A_2 = 2$ extended navigation + telehealth",
+             "$Y = 1$ if retained on buprenorphine at 6 months")),
+  caption = "Design structure")
+```
+
+Patients who do not call back are never re-randomised. They receive stage 1 only.
+
+## The four embedded regimes
+
+A dynamic treatment regime $d = (a_1, a_2)$ is the rule "start with $a_1$; if the
+patient calls back, give $a_2$, otherwise continue." Two stage-1 options times two
+stage-2 options gives 4 embedded regimes, and therefore 6 pairwise comparisons
+among them.
+
+```{r regime-table, echo=FALSE}
+kable(data.frame(
+  Regime = c("$d_1$", "$d_2$", "$d_3$", "$d_4$"),
+  `Stage 1` = rep(c("Patient initiated outreach", "Proactive check in"), each = 2),
+  `If callback` = rep(c("Extended navigation", "Extended navigation + telehealth"), 2),
+  check.names = FALSE))
+```
+
+## Three candidate primary aims
+
+A SMART with this structure supports three different primary aims. They target
+different quantities, use different amounts of the data, and need different
+sample sizes.
+
+**Aim 1, the stage-1 main effect.** Does proactive check-in beat patient-initiated
+outreach, averaging over whatever happens at stage 2? This uses every enrolled
+patient and is an ordinary two-group comparison.
+
+**Aim 2, the stage-2 effect among callers.** Among patients who call back, does
+adding telehealth to extended navigation improve 6-month retention? This uses only
+the callers, so roughly 30% of the trial, which makes it the most expensive of the
+three.
+
+**Aim 3, a regime comparison.** Compare two complete adaptive strategies, for
+example "proactive check-in, then navigation plus telehealth if they call" versus
+"patient-initiated outreach, then navigation plus telehealth if they call".
+
+# Assumptions
+
+Three sets of parameters fully determine the design:
+
+- $\pi(a_1) = P(R = 1 \mid A_1 = a_1)$, the callback rate under each stage-1 arm.
+- $\mu_0(a_1) = E[Y \mid A_1 = a_1, R = 0]$, retention among non-callers.
+- $\mu_1(a_1, a_2) = E[Y \mid A_1 = a_1, R = 1, A_2 = a_2]$, retention among callers.
+
+```{r core-params}
+## ============================================================================
+## Everything downstream is a deterministic function of these assumed values.
+## ============================================================================
+P <- list(
+  pi_cb   = 0.30,   # callback rate within 30 days (both arms)
+  mu0     = 0.20,   # 6-month retention among NON-callers, stage-1 arm 1
+  mu1_nav = 0.50,   # 6-month retention among callers on navigation, arm 1
+  d1      = 0.06,   # stage-1 effect: proactive check-in adds 6 points
+  d2      = 0.10,   # stage-2 effect: telehealth adds 10 points among callers
+
+  alpha   = 0.05,   # two-sided type I error
+  power   = 0.80,   # target power
+  p2      = 0.50    # P(A2 = a2 | R = 1), fixed by the 1:1 stage-2 randomisation
+)
+
+NSIM <- 2000        # replicates for the simulation check in the last section
+SEED <- 2026
+
+## The default scenario is additive: the stage-1 effect shifts both the caller and
+## non-caller means by the same amount, there is no A1-by-A2 interaction, and the
+## callback rate does not depend on A1. `dpi` and `interact` relax those.
+cells <- function(p = P, pi_cb = p$pi_cb, d1 = p$d1, d2 = p$d2,
+                  dpi = 0, interact = 0) {
+  list(
+    pi1    = pi_cb,              # callback rate, stage-1 arm 1
+    pi2    = pi_cb + dpi,        # callback rate, stage-1 arm 2
+    mu0_1  = p$mu0,              # non-callers, arm 1
+    mu0_2  = p$mu0 + d1,         # non-callers, arm 2
+    mu1_11 = p$mu1_nav,                      # callers, arm 1, navigation
+    mu1_12 = p$mu1_nav + d2,                 # callers, arm 1, nav + telehealth
+    mu1_21 = p$mu1_nav + d1,                 # callers, arm 2, navigation
+    mu1_22 = p$mu1_nav + d1 + d2 + interact  # callers, arm 2, nav + telehealth
+  )
+}
+C0 <- cells()   # the baseline scenario
+
+## accessors, so every formula below reads the same way
+pi_a  <- function(cc, a1) if (a1 == 1) cc$pi1   else cc$pi2
+mu0_a <- function(cc, a1) if (a1 == 1) cc$mu0_1 else cc$mu0_2
+mu1_a <- function(cc, a1, a2) cc[[paste0("mu1_", a1, a2)]]
+```
+
+Marginal retention in stage-1 arm $a_1$, averaging over the stage-2 coin flip:
+
+$$
+E[Y \mid A_1 = a_1]
+= \{1-\pi(a_1)\}\mu_0(a_1) + \pi(a_1)\tfrac12\{\mu_1(a_1,1)+\mu_1(a_1,2)\}
+$$
+
+```{r m-arm}
+m_arm <- function(cc, a1)
+  (1 - pi_a(cc, a1)) * mu0_a(cc, a1) +
+  pi_a(cc, a1) * (mu1_a(cc, a1, 1) + mu1_a(cc, a1, 2)) / 2
+```
+
+```{r assumption-table, echo=FALSE}
+kable(data.frame(
+  Parameter = c("Callback rate (both arms)",
+                "Retention, non-callers, arm 1", "Retention, non-callers, arm 2",
+                "Retention, callers, navigation, arm 1",
+                "Retention, callers, nav + telehealth, arm 1",
+                "Retention, callers, navigation, arm 2",
+                "Retention, callers, nav + telehealth, arm 2",
+                "Marginal retention, arm 1", "Marginal retention, arm 2"),
+  Value = c(C0$pi1, C0$mu0_1, C0$mu0_2, C0$mu1_11, C0$mu1_12,
+            C0$mu1_21, C0$mu1_22, m_arm(C0, 1), m_arm(C0, 2))),
+  digits = 3)
+```
+
+# Machinery
+
+## Regime values by the g-formula
+
+$$
+\mu_d \;=\; \{1 - \pi(a_1)\}\,\mu_0(a_1) \;+\; \pi(a_1)\, \mu_1(a_1, a_2)
+$$
+
+```{r g-formula}
+mu_reg <- function(cc, a1, a2)
+  (1 - pi_a(cc, a1)) * mu0_a(cc, a1) + pi_a(cc, a1) * mu1_a(cc, a1, a2)
+```
+
+## Scaled variances
+
+We use the plug-in estimator and derive its variance by the delta method. Each
+function below returns $n \cdot \mathrm{Var}$, where $n$ is the number of patients
+in the relevant stage-1 arm; `nvar_of()` then converts to $N \cdot \mathrm{Var}$
+for the whole trial.
+
+```{r variances}
+## Asymptotic scaled variance of ONE embedded regime under the plug-in g-formula.
+## Three sources of noise, from the three arguments of mu_reg():
+nvar_regime_gform <- function(pi_, mu0_, mu1_, p2 = P$p2) {
+  (1 - pi_) * mu0_ * (1 - mu0_) +       # non-callers' binomial variance
+    pi_ * mu1_ * (1 - mu1_) / p2 +      # callers', inflated by 1/p2 (stage-2 split)
+    pi_ * (1 - pi_) * (mu1_ - mu0_)^2   # noise in the mixing weight pi itself
+}
+
+## Scaled variance of the DIFFERENCE between two regimes sharing the same stage-1
+## option. The non-caller term cancels (both regimes treat non-callers the same),
+## so the contrast is pi_hat * (mu1_hat_A - mu1_hat_B) and only two terms survive.
+nvar_s2_regime_within <- function(pi_, m1, m2, p2 = P$p2) {
+  pi_ * (1 - pi_) * (m2 - m1)^2 + (pi_ / p2) * (m1 * (1 - m1) + m2 * (1 - m2))
+}
+```
+
+## The eight estimands
+
+```{r estimands}
+.rg <- function(a1A, a2A, a1B, a2B, label)
+  list(kind = "regime", A = c(a1A, a2A), B = c(a1B, a2B), label = label)
+.nm <- function(a1, a2) paste0("(", c("outreach", "check-in")[a1], ", ",
+                               c("nav", "nav+tele")[a2], ")")
+
+ESTIMANDS <- list(
+  aim1 = list(kind = "arm",      label = "Aim 1: stage-1 main effect"),
+  aim2 = list(kind = "subgroup", label = "Aim 2: stage-2 effect among callers"),
+  ## --- the six pairwise regime contrasts ------------------------------------
+  ## differ in stage 1 only (disjoint arms):
+  c1 = .rg(1,2, 2,2, paste(.nm(2,2), "vs", .nm(1,2))),   # both telehealth <- "Aim 3"
+  c2 = .rg(1,1, 2,1, paste(.nm(2,1), "vs", .nm(1,1))),   # both navigation
+  ## differ in both stages (disjoint arms):
+  c3 = .rg(1,1, 2,2, paste(.nm(2,2), "vs", .nm(1,1))),
+  c4 = .rg(2,1, 1,2, paste(.nm(1,2), "vs", .nm(2,1))),
+  ## differ in stage 2 only (same arm, shares its non-callers):
+  c5 = .rg(1,1, 1,2, paste(.nm(1,2), "vs", .nm(1,1))),
+  c6 = .rg(2,1, 2,2, paste(.nm(2,2), "vs", .nm(2,1))))
+
+## What each contrast actually answers, for the results tables.
+QMAP <- c(
+  aim1 = "Stage-1 strategy, averaged over stage 2",
+  aim2 = "Telehealth effect among callers",
+  c1   = "Stage-1 strategy, assuming telehealth is adopted",
+  c2   = "Stage-1 strategy, assuming navigation only",
+  c3   = "Full enhanced package versus minimal package",
+  c4   = "Neither: the two effects oppose each other",
+  c5   = "Telehealth effect, as a regime contrast (outreach arm)",
+  c6   = "Telehealth effect, as a regime contrast (check-in arm)")
+```
+
+```{r effect-and-variance}
+## True effect of any estimand under the cell means `cc`.
+effect_of <- function(k, cc = C0) {
+  e <- ESTIMANDS[[k]]
+  if (e$kind == "arm") return(m_arm(cc, 2) - m_arm(cc, 1))
+  if (e$kind == "subgroup") {
+    w <- .caller_weights(cc)
+    return((w[1]*cc$mu1_12 + w[2]*cc$mu1_22) - (w[1]*cc$mu1_11 + w[2]*cc$mu1_21))
+  }
+  mu_reg(cc, e$B[1], e$B[2]) - mu_reg(cc, e$A[1], e$A[2])
+}
+
+## Callers are pooled across stage-1 arms, so the share arriving from arm a1 is
+## pi(a1) / (pi1 + pi2). This reduces to a 50/50 split when pi1 == pi2, which is
+## the default; it matters only if `dpi` is non-zero.
+.caller_weights <- function(cc) {
+  w1 <- cc$pi1 / (cc$pi1 + cc$pi2)
+  c(w1, 1 - w1)
+}
+
+## Scaled variance N*Var of any estimand.
+nvar_of <- function(k, cc = C0, estimator = c("gformula"), p2 = P$p2) {
+  e <- ESTIMANDS[[k]]
+
+  ## Aim 1: ordinary two-sample binomial variance, N/2 per stage-1 arm.
+  if (e$kind == "arm") {
+    m1 <- m_arm(cc, 1); m2 <- m_arm(cc, 2)
+    return(2 * (m1*(1-m1) + m2*(1-m2)))
+  }
+
+  ## Aim 2: two-sample binomial variance inside the callback subgroup. The
+  ## subgroup is N * pi_bar patients, split p2 / (1 - p2) by the stage-2 coin.
+  if (e$kind == "subgroup") {
+    w <- .caller_weights(cc)
+    p_nav  <- w[1]*cc$mu1_11 + w[2]*cc$mu1_21
+    p_tele <- w[1]*cc$mu1_12 + w[2]*cc$mu1_22
+    pi_bar <- (cc$pi1 + cc$pi2) / 2
+    return((1 / (pi_bar * p2)) * (p_nav*(1-p_nav) + p_tele*(1-p_tele)))
+  }
+
+  ## Regime contrasts. Only the g-formula plug-in is implemented; the argument is
+  ## kept so an IPW or AIPW variance can be slotted in without changing callers.
+  f <- switch(match.arg(estimator), gformula = nvar_regime_gform)
+
+  ## Regimes in DIFFERENT stage-1 arms: disjoint patients, so variances add.
+  if (e$A[1] != e$B[1])
+    return(2 * (f(pi_a(cc, e$A[1]), mu0_a(cc, e$A[1]), mu1_a(cc, e$A[1], e$A[2]), p2) +
+                f(pi_a(cc, e$B[1]), mu0_a(cc, e$B[1]), mu1_a(cc, e$B[1], e$B[2]), p2)))
+
+  ## Regimes in the SAME arm: they share their non-callers, which cancel.
+  a1 <- e$A[1]
+  2 * nvar_s2_regime_within(pi_a(cc, a1), mu1_a(cc, a1, e$A[2]),
+                            mu1_a(cc, a1, e$B[2]), p2)
+}
+
+nvar_aim1 <- function(cc) nvar_of("aim1", cc)
+nvar_aim2 <- function(cc, p2 = P$p2) nvar_of("aim2", cc, p2 = p2)
+## "Aim 3" is contrast c1: the two regimes that differ only in stage 1, both
+## carrying telehealth.
+nvar_aim3 <- function(cc, estimator = c("gformula"))
+  nvar_of("c1", cc, match.arg(estimator))
+```
+
+## Power, sample size, and minimum detectable effect
+
+$$
+\text{power} \;=\; \Phi\!\left( \frac{|\theta|}{\sqrt{\sigma^2_\ast/N}} - z_{1-\alpha/2} \right) + \Phi\!\left( -\frac{|\theta|}{\sqrt{\sigma^2_\ast/N}} - z_{1-\alpha/2} \right)
+\qquad
+N \;=\; \frac{(z_{1-\alpha/2} + z_{1-\beta})^2 \, \sigma^2_\ast}{\theta^2}
+$$
+
+```{r power-fns}
+power_at <- function(theta, nvar, N, alpha = P$alpha) {
+  lambda <- abs(theta) * sqrt(N / nvar)
+  zcrit  <- qnorm(1 - alpha / 2)
+  pnorm(lambda - zcrit) + pnorm(-lambda - zcrit)
+}
+
+n_required <- function(nvar, theta, alpha = P$alpha, power = P$power) {
+  ceiling((qnorm(1 - alpha/2) + qnorm(power))^2 * nvar / theta^2)
+}
+
+## Minimum detectable effect. For a binary outcome the scaled variance moves with
+## the effect size, so there is no closed form; solve
+##     d = (z_{1-alpha/2} + z_{1-beta}) * sqrt(nvar(d) / N)
+## by root-finding. `nvar_fun` maps a candidate effect to its scaled variance.
+mde_at <- function(nvar_fun, N, alpha = P$alpha, power = P$power, hi = 0.45) {
+  f <- function(d) d - (qnorm(1 - alpha/2) + qnorm(power)) * sqrt(nvar_fun(d) / N)
+  if (f(hi) < 0) return(NA_real_)
+  uniroot(f, c(1e-5, hi), tol = 1e-10)$root
+}
+
+## One call per estimand.
+power_closed <- function(k, N, cc = C0, ...) power_at(effect_of(k, cc), nvar_of(k, cc, ...), N)
+n_closed     <- function(k, cc = C0, ...) n_required(nvar_of(k, cc, ...), effect_of(k, cc))
+## `which` says which assumed effect to vary while solving for the MDE: stage-1
+## effects (aims 1 and 3) move d1, the stage-2 effect (aim 2) moves d2.
+mde_closed   <- function(k, N, which = c("d1", "d2")) {
+  which <- match.arg(which)
+  mde_at(function(d) nvar_of(k, if (which == "d1") cells(d1 = d) else cells(d2 = d)), N)
+}
+```
+
+# Results
+
+## Minimum detectable effect by total enrollment
+
+```{r headline}
+Ns <- c(1000, 1500, 2000, 2500, 3000, 4000, 5000)
+hl <- do.call(rbind, lapply(Ns, function(N) data.frame(
+  `Enrolled N` = N,
+  `Aim 1: stage-1 effect`              = sprintf("%.1f", 100*mde_closed("aim1", N, "d1")),
+  `Aim 2: stage-2 among callers`       = sprintf("%.1f", 100*mde_closed("aim2", N, "d2")),
+  `Aim 3: regime contrast (c1)`        = sprintf("%.1f", 100*mde_closed("c1",   N, "d1")),
+  check.names = FALSE)))
+kable(hl, align = "rrrr", caption =
+  "Smallest difference in 6-month retention (percentage points) detectable with 80% power at two-sided 0.05, by total enrollment. Smaller is better.")
+```
+
+Aim 3 compares (check-in, nav+tele) versus (outreach, nav+tele): two regimes that
+differ only in stage 1, both carrying telehealth.
+
+## Enrollment needed for 80% power at the assumed effects
+
+```{r headline-n, echo=FALSE}
+kable(data.frame(
+  Aim = c("Aim 1: stage-1 main effect",
+          "Aim 2: stage-2 effect among callers",
+          "Aim 3: regime contrast (check-in, nav+tele) vs (outreach, nav+tele)"),
+  `Target effect` = c("6 pp", "10 pp", "6 pp"),
+  `Patients contributing` = c("all enrolled",
+                              sprintf("callers only (~%.0f%%)", 100*P$pi_cb),
+                              "all enrolled"),
+  `N required` = c(n_closed("aim1"), n_closed("aim2"), n_closed("c1")),
+  check.names = FALSE),
+  align = "lrrr", caption = "Enrollment needed for 80% power at the assumed effects.")
+```
+
+## All six regime comparisons
+
+```{r all-contrasts-main, echo=FALSE}
+regs <- c("c3", "c2", "c1", "c6", "c5", "c4")
+ct <- do.call(rbind, lapply(regs, function(k) data.frame(
+  Comparison = ESTIMANDS[[k]]$label,
+  `Question it answers` = unname(QMAP[k]),
+  `Effect (pp)` = sprintf("%+.1f", 100*effect_of(k)),
+  `N for 80% power` = format(n_closed(k), big.mark = ","),
+  check.names = FALSE)))
+kable(ct, row.names = FALSE, align = "llrr")
+```
+
+The comparison labelled Aim 3 above is the third row: the stage-1 strategy
+question, asked at the regime level with telehealth held fixed.
+
+## Enrollment against the callback rate
+
+**The callback rate is the assumption that matters most for Aim 2.**
+
+```{r pi-sensitivity, echo=FALSE, fig.height=4.2}
+pis  <- seq(0.15, 0.60, by = 0.01)
+Nreq <- sapply(pis, function(pp) n_required(nvar_aim2(cells(pi_cb = pp)), P$d2))
+op <- par(mar = c(4.2, 4.4, 2.2, 1), cex.axis = 0.95, cex.lab = 1.0)
+plot(100*pis, Nreq, type = "l", lwd = 2.4, col = "#1b5e8c",
+     xlab = "Callback rate within 30 days (%)",
+     ylab = "Enrolment needed for 80% power",
+     main = "Aim 2 (10-point telehealth effect)")
+abline(v = 100*P$pi_cb, lty = 2, col = "grey45")
+pt <- n_required(nvar_aim2(C0), P$d2)
+points(100*P$pi_cb, pt, pch = 19, cex = 1.2, col = "#b03a2e")
+text(100*P$pi_cb + 1.5, pt + 700, sprintf("assumed %.0f%%: N = %s",
+     100*P$pi_cb, format(pt, big.mark = ",")), adj = 0, cex = 0.95)
+par(op)
+```
+
+The callback rate does not move all eight estimands the same way. It is the
+denominator for anything restricted to callers, but it is the *mixing weight* for
+the regime contrasts, so for some of those a higher callback rate makes the
+comparison harder rather than easier.
+
+```{r pi-table-all, echo=FALSE}
+pis_t <- c(0.15, 0.20, 0.30, 0.40, 0.50)
+ord   <- c("aim1", "aim2", "c1", "c2", "c3", "c5", "c6", "c4")
+sens <- do.call(rbind, lapply(ord, function(k) {
+  v <- sapply(pis_t, function(pp) n_closed(k, cells(pi_cb = pp)))
+  d <- data.frame(Estimand  = ESTIMANDS[[k]]$label,
+                  Direction = if (v[1] > v[length(v)]) "falls as callback rises"
+                              else "rises as callback rises")
+  for (j in seq_along(pis_t))
+    d[[sprintf("%.0f%%", 100*pis_t[j])]] <- format(v[j], big.mark = ",")
+  d
+}))
+kable(sens, row.names = FALSE, align = "llrrrrr", caption =
+  "Enrollment needed for 80% power, against the callback rate. Everything else is held at the assumed values.")
+```
+
+# Simulation check
+
+The variance formulas above are delta-method derivations, and the same-arm case in
+particular is easy to get wrong (the non-caller term has to cancel). This section
+simulates the SMART end to end and compares the empirical rejection rate with the
+closed-form power, for all eight estimands at once.
+
+```{r simulator}
+## Generate one SMART. a2 is drawn for everyone and simply ignored for the
+## non-callers, which keeps the indexing valid and changes nothing statistically.
+simulate_smart <- function(N, cc, p2 = P$p2) {
+  stopifnot(N %% 2 == 0)
+  a1 <- rep(1:2, each = N/2)
+  R  <- rbinom(N, 1, ifelse(a1 == 1, cc$pi1, cc$pi2))
+  a2 <- rbinom(N, 1, p2) + 1
+  mu_caller <- c(cc$mu1_11, cc$mu1_21, cc$mu1_12, cc$mu1_22)  # index (a2-1)*2 + a1
+  mu <- ifelse(R == 1, mu_caller[(a2 - 1)*2 + a1],
+               ifelse(a1 == 1, cc$mu0_1, cc$mu0_2))
+  data.frame(a1 = a1, R = R, a2 = a2, Y = rbinom(N, 1, mu))
+}
+
+## Re-estimate the cell means from one simulated trial, returning an object with
+## exactly the fields cells() produces. That lets effect_of() and nvar_of() be
+## reused verbatim on the estimates, so the simulation tests the SAME code the
+## closed-form tables use rather than a parallel re-implementation.
+cells_hat <- function(d) {
+  g <- function(a, r, a2 = NULL) {
+    ia <- d$a1 == a & d$R == r
+    if (!is.null(a2)) ia <- ia & d$a2 == a2
+    mean(d$Y[ia])
+  }
+  list(pi1 = mean(d$R[d$a1 == 1]), pi2 = mean(d$R[d$a1 == 2]),
+       mu0_1 = g(1, 0), mu0_2 = g(2, 0),
+       mu1_11 = g(1, 1, 1), mu1_12 = g(1, 1, 2),
+       mu1_21 = g(2, 1, 1), mu1_22 = g(2, 1, 2))
+}
+
+## One replicate: Wald test of every estimand, using the plug-in effect and the
+## plug-in scaled variance. A degenerate replicate (an empty cell) is counted as
+## a non-rejection rather than dropped.
+sim_one <- function(N, cc, keys, alpha = P$alpha) {
+  ch <- cells_hat(simulate_smart(N, cc))
+  zc <- qnorm(1 - alpha/2)
+  vapply(keys, function(k) {
+    th <- effect_of(k, ch); nv <- nvar_of(k, ch)
+    ok <- is.finite(th) && is.finite(nv) && nv > 0
+    as.numeric(ok && abs(th)/sqrt(nv/N) > zc)
+  }, numeric(1))
+}
+```
+
+```{r sim-run, cache=TRUE}
+N_check <- 2500
+keys    <- names(ESTIMANDS)
+set.seed(SEED)
+sim_rej <- rowMeans(replicate(NSIM, sim_one(N_check, C0, keys)))
+```
+
+```{r sim-table, echo=FALSE}
+chk <- data.frame(
+  Estimand    = sapply(keys, function(k) ESTIMANDS[[k]]$label),
+  `Effect (pp)` = sprintf("%+.1f", 100*sapply(keys, effect_of)),
+  `Power (closed form)` = sprintf("%.3f", sapply(keys, power_closed, N = N_check)),
+  `Power (simulated)`   = sprintf("%.3f", sim_rej),
+  `MC SE`               = sprintf("%.3f", sqrt(sim_rej*(1-sim_rej)/NSIM)),
+  check.names = FALSE)
+kable(chk, row.names = FALSE, align = "lrrrr", caption =
+  sprintf("Closed-form vs simulated power at N = %s, %s replicates, two-sided alpha = %.2f.",
+          format(N_check, big.mark = ","), format(NSIM, big.mark = ","), P$alpha))
+```
+
+```{r sim-verdict, echo=FALSE, results="asis"}
+gap <- abs(as.numeric(chk$`Power (simulated)`) - as.numeric(chk$`Power (closed form)`))
+mcse <- sqrt(sim_rej*(1-sim_rej)/NSIM)
+cat(sprintf(
+"Largest absolute discrepancy between closed form and simulation: **%.3f** (%.1f Monte Carlo SEs).
+Agreement at this level means the delta-method variances, the pi-weighted caller
+pooling in Aim 2, and the cancellation in the same-arm regime contrasts are all
+behaving as derived.\n", max(gap), max(gap/pmax(mcse, 1e-6))))
+```
+
+# Notes for reuse
+
+- **The one knob that matters.** `cells()` builds the eight cell means from five
+  numbers. Change those and every table follows. `dpi` makes the callback rate
+  depend on stage 1, and `interact` adds an $A_1 \times A_2$ interaction; both are
+  zero in the default additive scenario.
+- **Aim 2 with a differential callback rate.** When `dpi` is non-zero the callers
+  are no longer a 50/50 mix of the two stage-1 arms, so the pooled caller means
+  are $\pi$-weighted (`.caller_weights()`). Check that the *estimand* still means
+  what you want before leaning on it.
+- **A different stage-2 randomisation ratio.** `p2` appears in the variance
+  formulas as $1/p_2$ and in `simulate_smart()` as the draw probability. Both must
+  move together.
+- **Other estimators.** `nvar_of()` takes an `estimator` argument that currently
+  accepts only `"gformula"`. An IPW or AIPW variance can be added as another
+  branch of the `switch()` without touching any caller.
+- **A non-binary outcome.** Only the binomial variance terms assume a binary $Y$;
+  replace $\mu(1-\mu)$ with the outcome variance and the structure carries over.

@@ -1,12 +1,15 @@
 ---
-title: "PCORI LOI — three-arm pragmatic trial, binary outcome"
-subtitle: "Sample size, achieved power at budget, and subgroup power"
+title: "PCORI three-arm pragmatic trial: power and sample size"
+subtitle: "6-month MOUD retention (binary) and proportion of days covered (continuous)"
 author: "Zhe Chen"
-date: "September 2026"
+date: "December 2026"
 output:
   html_document:
     toc: true
     toc_float: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
 ---
 
 ```{r setup, include = FALSE}
@@ -18,40 +21,61 @@ library(ggplot2)
 plan(multisession, workers = max(1, parallel::detectCores() - 1))
 ```
 
-## The question
+# Purpose and design
 
-Three arms — one control and two different active interventions — with a budget of N = 3000, corresponding to 1000 participants per arm.
+Power calculations for the proposed three-arm, patient-randomized trial under
+equal 1:1:1 allocation:
 
-The main questions are:
+1. Augmented usual care (control)
+2. Proactive navigation
+3. Proactive navigation plus telehealth follow-up
 
-1. How large does an arm have to be to detect a given improvement over control?
-2. At the available budget, what treatment effects can be detected?
-3. What is the corresponding power within the rural and urban subgroups?
+(Arm labels follow the application text. If the LOI used different names, reconcile here.)
 
+Two candidate outcomes:
 
-### Multiplicity
+- Six-month treatment retention (binary).
+- Proportion of days covered (PDC) with buprenorphine (continuous, bounded in [0, 1]).
 
-Two primary comparisons, each active against control → Bonferroni-adjusted level
-**α = 0.025**. If the active-versus-active contrast is also treated as
-confirmatory, three pairwise comparisons → **α = 0.0167**. 
+The questions this document answers:
 
-The multiplicity strategy is a protocol decision. The calculations below display both levels where useful.
+1. How large does an arm have to be to detect a given improvement?
+2. At the proposed design, what effects can be detected?
+3. What is the corresponding power within the rural and urban subgroups, and can
+   we test whether the effect *differs* by subgroup?
+
+## Multiplicity and the design sample size
+
+The primary analysis is **all three pairwise comparisons**, so the Bonferroni
+level is **alpha = 0.05 / 3 = 0.0167**. If instead only the two active-versus-control
+comparisons are confirmatory, the level is **alpha = 0.025**. Both are shown where
+useful, since the multiplicity strategy is a protocol decision.
+
+The design sample size of **517 per arm (1,551 total)** is the required n for the
+*binding* primary comparison, arm 2 versus arm 3 (40% vs 50%), at alpha = 0.0167
+and 80% power. It sits comfortably under the 3,000-patient budget ceiling
+(1,000 per arm). Subgroup analyses are treated as exploratory at an unadjusted
+alpha = 0.05.
 
 ## Assumptions
 
 ```{r params}
-n_arm      <- 1000          # budget: 3000 total across 3 arms
-alpha      <- 0.05
-alpha_2    <- alpha / 2     # 0.025  — two primary comparisons
-alpha_3    <- alpha / 3     # 0.0167 — three pairwise comparisons
-n_sim      <- 20000
-seed       <- 2026
+n_arm   <- 517          # DESIGN n per arm (1,551 total). Budget ceiling is 1000/arm.
+                        # To report at the budget instead, set n_arm <- 1000.
+f_rural <- 1/3          # rural fraction (urban is 1 - f_rural)
 
-# The trial is 1/3 rural, 2/3 urban, so each arm contributes:
-n_rural <- round(n_arm / 3)       # 333
-n_urban <- round(n_arm * 2 / 3)   # 667
+alpha   <- 0.05
+alpha_2 <- alpha / 2    # 0.0250  — two active-vs-control comparisons
+alpha_3 <- alpha / 3    # 0.0167  — three pairwise comparisons (PRIMARY)
 
-# Event-rate scenarios
+n_sim   <- 20000
+seed    <- 2026
+
+# Subgroup arm sizes follow from n_arm and the rural fraction.
+n_rural <- round(n_arm * f_rural)        # 172
+n_urban <- round(n_arm * (1 - f_rural))  # 345
+
+# Binary event-rate scenarios (retention)
 controls <- seq(0.30, 0.50, by = 0.05)
 diffs    <- c(0.050, 0.075, 0.100)
 ```
@@ -59,103 +83,77 @@ diffs    <- c(0.050, 0.075, 0.100)
 ## Helper functions
 
 ```{r helpers}
-## -------------- Analytical sample size and power calculation ---------------
-## req_n() — required sample size per arm from the closed-form formula for a two-sided two-sample proportion test.
-##
-## This uses the large-sample approximation implemented by power.prop.test(). 
-## It is used for the main sample size tables.
+## -------------- Analytical sample size and power --------------------------
+## req_n() — required sample size per arm from the closed-form two-sided
+## two-sample proportion test (the large-sample approximation that
+## power.prop.test() implements). Used for the main sample-size tables.
+## Signature is (p0, p1, alpha): this is the ONLY definition of req_n in the
+## document. The continuous (t-test) analogue below is named req_n_t().
 ## ---------------------------------------------------------------------------
 req_n <- function(p0, p1, alpha, target = 0.80) {
   ceiling(power.prop.test(p1 = p0, p2 = p1, sig.level = alpha,
                           power = target, alternative = "two.sided")$n)
 }
 
-## ---------------------------------------------------------------------------
-## pct() — format a proportion as a percentage for the tables
-##
-## Exists because sprintf("%.0f%%", 37.5) gives "38%", and these tables are
-## read row by row by clinicians choosing the row that matches their beliefs.
-## formatC(format = "fg", digits = 3) keeps the half-points;
-## trimws() strips the padding formatC adds to align a vector.
-## ---------------------------------------------------------------------------
+## pct() — format a proportion as a percentage for the tables. formatC with
+## digits = 3 keeps the half-points (37.5% not 38%); trimws() strips padding.
 pct <- function(x) paste0(trimws(formatC(x * 100, format = "fg", digits = 3)), "%")
 
 ## ------------------- Monte Carlo simulation --------------------------------
-## simulate_one() — generate and analyse ONE hypothetical trial
-##
-##   p_control   true event rate in the control arm
-##   p_treat     true event rate in the active arm (the alternative we power for)
-##   n_per_arm   participants in each arm
-##   alpha_test  the level this test uses, already Bonferroni-adjusted
-##
-## Returns a named vector that must contain `reject` — 1 if this simulated
-## trial would have declared a significant difference, 0 if not. Averaging
-## `reject` over many trials is the power. 
+## simulate_one() — generate and analyse ONE hypothetical trial.
+##   p_control  true control-arm event rate
+##   p_treat    true active-arm event rate (the alternative we power for)
+##   n_per_arm  participants per arm
+##   alpha_test the (already Bonferroni-adjusted) level this test uses
+## Returns a named vector containing `reject` (1 if significant, else 0);
+## averaging `reject` over many trials is the power.
 ## ---------------------------------------------------------------------------
 simulate_one <- function(p_control, p_treat, n_per_arm, alpha_test) {
-  
-  # The current data-generating model assumes: independent participants, binary outcome, 
-  # no clustering, no covariate adjustment, no dropout or missing outcome. 
-  # If the planned trial analysis changes, this is the line that should be modified.
-  y0 <- rbinom(n_per_arm, size = 1, prob = p_control) 
+
+  # Data-generating model: independent participants, binary outcome, no
+  # clustering, no covariate adjustment, no dropout. Change this line if the
+  # planned analysis changes.
+  y0 <- rbinom(n_per_arm, size = 1, prob = p_control)
   y1 <- rbinom(n_per_arm, size = 1, prob = p_treat)
 
-  # The analysis: two-sided pooled two-sample test of proportions. `correct =
-  # FALSE` turns OFF the continuity correction, which matters for two reasons.
-  # It is what power.prop.test() assumes, and it is what power_exact() below
-  # enumerates, so all three refer to the same test and can be compared.
-  # suppressWarnings() silences the chi-square approximation warning that
-  # fires on sparse tables; those cases are handled explicitly on the next line.
-  pv <- suppressWarnings( 
-  prop.test( 
-    x = c(sum(y1), sum(y0)), 
-    n = c(n_per_arm, n_per_arm), 
-    correct = FALSE, 
-    alternative = "two.sided" 
-  )$p.value 
+  # Two-sided pooled two-sample proportion test. correct = FALSE turns off the
+  # continuity correction, matching both power.prop.test() and power_exact()
+  # so all three refer to the same test. suppressWarnings() silences the
+  # chi-square approximation warning on sparse tables (handled next line).
+  pv <- suppressWarnings(
+    prop.test(
+      x = c(sum(y1), sum(y0)),
+      n = c(n_per_arm, n_per_arm),
+      correct = FALSE,
+      alternative = "two.sided"
+    )$p.value
   )
 
-  # If all observations across both arms have the same outcome, 
-  # the pooled standard error is zero and the test statistic is undefined. 
-  # There is genuinely no evidence against the null in that situation, so treat it as a non-rejection. 
+  # If every observation in both arms is identical, the pooled SE is zero and
+  # the statistic is undefined. There is no evidence against the null, so treat
+  # it as a non-rejection.
   if (!is.finite(pv)) pv <- 1
 
   c(reject = as.numeric(pv < alpha_test))
 }
 
-## ---------------------------------------------------------------------------
-## run_sim() — repeat a simulated trial many times and summarise
-##
-##   n_sim    number of hypothetical trials to run
-##   seed     integer fixing the random number streams
-##   sim_one  a zero-argument function returning one trial's result, i.e. a
-##            closure wrapping simulate_one() with its parameters filled in
-##
-## Returns a list with `reject` (the power), its Monte Carlo standard error,
-## a 95% interval for it, the number of failed replicates, and the mean of
-## everything else sim_one() returned.
-## ---------------------------------------------------------------------------
+## run_sim() — repeat a simulated trial many times and summarise.
+##   sim_one  a zero-argument closure returning one trial's result.
+## Returns `reject` (the power), its Monte Carlo SE, a 95% interval, the number
+## of failed replicates, and the mean of anything else sim_one() returned.
 run_sim <- function(n_sim, seed, sim_one) {
 
-  # future_lapply() spreads the replicates across CPU cores. Passing an integer
-  # to `future.seed` makes it build proper parallel random number streams from
-  # that seed, so the answer is identical whether you run on 1 core or 10.
-  # Using set.seed() with parallel workers would not give that guarantee.
-  #
-  # tryCatch returning NULL means one bad replicate cannot kill the whole run;
-  # failures are counted below rather than crashing or being ignored.
+  # future_lapply() with an integer future.seed builds proper parallel RNG
+  # streams, so the answer is identical on 1 core or 10 (set.seed() would not
+  # guarantee that). tryCatch -> NULL means one bad replicate cannot kill the
+  # run; failures are counted below rather than silently dropped.
   out <- future_lapply(seq_len(n_sim),
                        function(i) tryCatch(sim_one(), error = function(e) NULL),
                        future.seed = seed)
 
-  # Separate the usable replicates from the failed ones. Reporting n_failed
-  # matters: silently averaging over "whatever worked" would make a design
-  # that only converges on easy scenarios look better than it is.
   ok  <- !vapply(out, is.null, logical(1))
-  est <- colMeans(do.call(rbind, out[ok]))   # mean of every returned quantity
+  est <- colMeans(do.call(rbind, out[ok]))
 
-  # The power is the mean of `reject`, i.e. the proportion of simulated trials
-  # that reached significance.
   power <- unname(est[["reject"]])
   ci <- wilson_ci(power, sum(ok))
 
@@ -163,19 +161,9 @@ run_sim <- function(n_sim, seed, sim_one) {
                        lo = ci[1], hi = ci[2], n_failed = sum(!ok)))
 }
 
-## ---------------------------------------------------------------------------
-## wilson_ci() — confidence interval for a simulated proportion
-##
-## This quantifies the Monte Carlo uncertainty in the estimated power. It answers
-## "if I re-ran these 20,000 replicates with a different seed, how much would
-## the power estimate move?" — which is what tells you whether a difference
-## between two scenarios is real or just noise.
-##
-## Wilson rather than the Wald interval (p ± 1.96·SE) because Wald
-## collapses to a single point when power hits 0 or 1. That is exactly where
-## the validation below needs a sensible interval, since several scenarios sit
-## at power ≈ 0.99.
-## ---------------------------------------------------------------------------
+## wilson_ci() — Monte Carlo uncertainty for a simulated proportion. Wilson
+## rather than Wald because Wald collapses to a point at power 0 or 1, which is
+## exactly where several validation scenarios sit (power ~ 0.99).
 wilson_ci <- function(p, n, z = 1.96) {
   d      <- 1 + z^2 / n
   centre <- (p + z^2 / (2 * n)) / d
@@ -183,93 +171,77 @@ wilson_ci <- function(p, n, z = 1.96) {
   c(max(0, centre - half), min(1, centre + half))
 }
 
-## --------------------- Exact enumeration -----------------------------------
-## power_exact() — exact enumeration of the rejection probability
-## for the pooled two-sample proportion z-test used in simulate_one(). 
-##
-## A trial with n participants per arm can only produce a finite number of
-## outcomes: x1 events in the treated arm (0 to n1) crossed with x0 in the
-## control arm (0 to n0). This function walks over EVERY one of those tables,
-## works out which would reject, and adds up their probabilities. 
-## This is an exact finite-sample calculation for the specified rejection 
-## rule. It has no Monte Carlo error and no normal approximation.
-##
-## Cost is an (n1+1) x (n0+1) grid.
-## ---------------------------------------------------------------------------
+## power_exact() — exact enumeration of the rejection probability for the
+## pooled two-sample z-test used in simulate_one(). Walks every (x1, x0) table,
+## finds which reject, and sums their probabilities. No Monte Carlo error, no
+## normal approximation. Cost is an (n1+1) x (n0+1) grid.
 power_exact <- function(n1, n0, p1, p0, alpha) {
-  # every possible event count
   x1 <- 0:n1
-  x0 <- 0:n0                      
+  x0 <- 0:n0
 
-  # Pooled proportion under the null, for each (x1, x0) pair. 
-  pbar <- outer(x1, x0, "+") / (n1 + n0)      # outer() builds the full grid of combinations.
-  se   <- sqrt(pbar * (1 - pbar) * (1 / n1 + 1 / n0))  # Pooled null standard error.
+  pbar <- outer(x1, x0, "+") / (n1 + n0)              # pooled null proportion
+  se   <- sqrt(pbar * (1 - pbar) * (1 / n1 + 1 / n0)) # pooled null SE
 
-  # The test statistic for each table. This is the same pooled-variance z test
-  # that prop.test(correct = FALSE) computes in simulate_one().
-  z <- outer(x1 / n1, x0 / n0, "-") / se
+  z <- outer(x1 / n1, x0 / n0, "-") / se              # same z as prop.test(correct = FALSE)
 
-  # is.finite() drops the degenerate tables where se = 0, matching the
-  # non-rejection convention used in simulate_one().
-  rej <- is.finite(z) & abs(z) > qnorm(1 - alpha / 2)
+  rej <- is.finite(z) & abs(z) > qnorm(1 - alpha / 2) # is.finite drops se = 0 tables
 
-  # Probability of each table under the true rates, summed over the rejecting
-  # ones. The two arms are independent, so the joint probability is a product.
-  sum(outer(dbinom(x1, n1, p1), dbinom(x0, n0, p0))[rej])
+  sum(outer(dbinom(x1, n1, p1), dbinom(x0, n0, p0))[rej])  # arms independent -> product
 }
 ```
 
-## Table 1a — required n per arm, active vs. control
+# Binary outcome: six-month retention
 
-The analytical calculation is used to determine the sample size required for 80% power.
+## Table 1a — required n per arm, active vs. control
 
 ```{r t1a}
 T1 <- expand.grid(control = controls, diff = diffs)
 T1 <- T1[order(T1$control, T1$diff), ]
-T1$active   <- T1$control + T1$diff
-T1$n_a025   <- mapply(req_n, T1$control, T1$active, alpha_2)
-T1$n_a0167  <- mapply(req_n, T1$control, T1$active, alpha_3)
+T1$active  <- T1$control + T1$diff
+T1$n_a0167 <- mapply(req_n, T1$control, T1$active, alpha_3)
+T1$n_a025  <- mapply(req_n, T1$control, T1$active, alpha_2)
 ```
 
 ```{r t1a-table, echo = TRUE}
 kable(data.frame(
   Control = pct(T1$control),
   Active  = pct(T1$active),
-  `Difference (pp)` = T1$diff * 100,
-  `n/arm, alpha = 0.025`  = T1$n_a025,
+  `Difference (pp)`       = T1$diff * 100,
   `n/arm, alpha = 0.0167` = T1$n_a0167,
+  `n/arm, alpha = 0.025`  = T1$n_a025,
   check.names = FALSE
-), caption = "Required n per arm for 80% power, active vs. control.")
+), caption = "Required n per arm for 80% power, active vs. control. The 517/arm design is the 40%-vs-50% row at alpha = 0.0167.")
 ```
 
-## Table 1b — achieved power at the available budget (1000/arm)
+## Table 1b — achieved power at the proposed design (517/arm)
 
-The analytical calculation provides the main power calculation. 
-Monte Carlo simulation is used to verify that the implementation of the planned two-sample test behaves as expected.
-Exact enumeration provides an independent finite-sample benchmark for the same test.
+The analytical calculation is the main result. Monte Carlo simulation verifies
+that the planned two-sample test behaves as expected, and exact enumeration is
+an independent finite-sample benchmark for the same test.
 
 ```{r t1b, cache = TRUE}
 T1b <- T1
 T1b$approx <- NA_real_
-T1b$sim   <- NA_real_; T1b$mc_se <- NA_real_
-T1b$lo    <- NA_real_; T1b$hi    <- NA_real_
-T1b$exact <- NA_real_
+T1b$sim    <- NA_real_; T1b$mc_se <- NA_real_
+T1b$lo     <- NA_real_; T1b$hi    <- NA_real_
+T1b$exact  <- NA_real_
 
 for (i in seq_len(nrow(T1b))) {
 
-  # Analytical approximation
-  T1b$approx[i] <- power.prop.test(n = n_arm, p1 = T1b$control[i], p2 = T1b$active[i], sig.level = alpha_2, alternative = "two.sided" )$power
+  # Analytical
+  T1b$approx[i] <- power.prop.test(n = n_arm, p1 = T1b$control[i], p2 = T1b$active[i],
+                                   sig.level = alpha_3, alternative = "two.sided")$power
 
-  # Monte Carlo simulation
+  # Monte Carlo
   r <- run_sim(n_sim, seed + i,
-               function() simulate_one(T1b$control[i], T1b$active[i], n_arm, alpha_2))
+               function() simulate_one(T1b$control[i], T1b$active[i], n_arm, alpha_3))
   T1b$sim[i]   <- r$reject
   T1b$mc_se[i] <- r$mc_se
   T1b$lo[i]    <- r$lo
   T1b$hi[i]    <- r$hi
 
-  # Monte Carlo simulation
-  T1b$exact[i] <- power_exact(n_arm, n_arm, T1b$active[i], T1b$control[i], alpha_2)
+  # Exact enumeration
+  T1b$exact[i] <- power_exact(n_arm, n_arm, T1b$active[i], T1b$control[i], alpha_3)
 }
 T1b$within_mc_ci <- T1b$exact >= T1b$lo & T1b$exact <= T1b$hi
 ```
@@ -278,54 +250,45 @@ T1b$within_mc_ci <- T1b$exact >= T1b$lo & T1b$exact <= T1b$hi
 kable(data.frame(
   Control = pct(T1b$control),
   Active  = pct(T1b$active),
-  `Diff (pp)` = T1b$diff * 100,
+  `Diff (pp)`          = T1b$diff * 100,
   `Power (analytical)` = sprintf("%.3f", T1b$approx),
-  `Power (simulated)` = sprintf("%.3f", T1b$sim),
-  `MC SE` = sprintf("%.3f", T1b$mc_se),
-  `Power (exact)` = sprintf("%.3f", T1b$exact),
-  # Agree = ifelse(T1b$within_mc_ci, "yes", "no"),
+  `Power (simulated)`  = sprintf("%.3f", T1b$sim),
+  `MC SE`              = sprintf("%.3f", T1b$mc_se),
+  `Power (exact)`      = sprintf("%.3f", T1b$exact),
   check.names = FALSE
-), caption = paste0( "Power at 1000/arm, two-sided alpha = ", alpha_2, "." ))
+), caption = paste0("Power at ", n_arm, "/arm, two-sided alpha = ", alpha_3, "."))
 ```
-Simulation validation
 
 ```{r t1b-check, echo = FALSE, results = "asis"}
 cat(sprintf(
 "Across %s simulation replicates per scenario, the mean Monte Carlo SE was %.4f.
-The exact power was within the simulation's 95%% Monte Carlo interval
-in %d of %d scenarios, with a largest absolute discrepancy of %.4f.",
-
-format(n_sim, big.mark = ","), mean(T1b$mc_se), sum(T1b$within_mc_ci), nrow(T1b),
-max(abs(T1b$sim - T1b$exact))))
+The exact power fell within the simulation's 95%% Monte Carlo interval in
+%d of %d scenarios, with a largest absolute discrepancy of %.4f.",
+format(n_sim, big.mark = ","), mean(T1b$mc_se),
+sum(T1b$within_mc_ci), nrow(T1b), max(abs(T1b$sim - T1b$exact))))
 ```
 
-## Table 2 — active 1 vs. active 2
+## Table 2 — arm 2 vs. arm 3 (active vs. active)
 
-The active-vs-active comparison is treated here as a secondary/exploratory comparison at the nominal two-sided level of 0.05, with an additional column showing the result if all three pairwise comparisons were instead subject to Bonferroni adjustment.
+Under the three-pairwise primary framing this comparison is confirmatory at
+alpha = 0.0167. The alpha = 0.05 column is shown for the alternative framing in
+which only the active-vs-control comparisons are primary.
 
 ```{r t2}
 active1s <- c(0.30, 0.35, 0.40, 0.45, 0.50)
-gaps <- c(0.030, 0.050, 0.075, 0.100)
+gaps     <- c(0.030, 0.050, 0.075, 0.100)
 
 T2 <- expand.grid(active1 = active1s, gap = gaps)
 T2 <- T2[order(T2$active1, T2$gap), ]
-T2$active2   <- T2$active1 + T2$gap
-T2$n_a05     <- mapply(req_n, T2$active1, T2$active2, alpha)
-T2$n_a0167   <- mapply(req_n, T2$active1, T2$active2, alpha_3)
-T2$pow_a05 <- mapply(
-  function(a, b)
-    power.prop.test(
-      n = n_arm,
-      p1 = a,
-      p2 = b,
-      sig.level = alpha,
-      alternative = "two.sided"
-    )$power,
-  T2$active1,
-  T2$active2
-)
-T2$pow_a0167 <- mapply(function(a, b) power.prop.test(n_arm, a, b, alpha_3)$power,
-                       T2$active1, T2$active2)
+T2$active2    <- T2$active1 + T2$gap
+T2$n_a0167    <- mapply(req_n, T2$active1, T2$active2, alpha_3)
+T2$n_a05      <- mapply(req_n, T2$active1, T2$active2, alpha)
+T2$pow_a0167  <- mapply(function(a, b)
+  power.prop.test(n = n_arm, p1 = a, p2 = b, sig.level = alpha_3,
+                  alternative = "two.sided")$power, T2$active1, T2$active2)
+T2$pow_a05    <- mapply(function(a, b)
+  power.prop.test(n = n_arm, p1 = a, p2 = b, sig.level = alpha,
+                  alternative = "two.sided")$power, T2$active1, T2$active2)
 ```
 
 ```{r t2-table, echo = TRUE}
@@ -333,18 +296,19 @@ kable(data.frame(
   `Active 1` = pct(T2$active1),
   `Active 2` = pct(T2$active2),
   `Gap (pp)` = T2$gap * 100,
-  `n/arm, alpha = 0.05`   = T2$n_a05,
   `n/arm, alpha = 0.0167` = T2$n_a0167,
-  `Power at 1000/arm, alpha = 0.05`   = sprintf("%.3f", T2$pow_a05),
-  `Power at 1000/arm, alpha = 0.0167` = sprintf("%.3f", T2$pow_a0167),
+  `n/arm, alpha = 0.05`   = T2$n_a05,
+  `Power at design, alpha = 0.0167` = sprintf("%.3f", T2$pow_a0167),
+  `Power at design, alpha = 0.05`   = sprintf("%.3f", T2$pow_a05),
   check.names = FALSE
-), caption = "Active 1 vs. Active 2: required n per arm (80% power) and analytical power at the budget.")
+), caption = "Arm 2 vs. arm 3: required n per arm (80% power) and power at the design n.")
 ```
 
-## Table 3 — subgroup power
+## Table 3 — within-subgroup power (exploratory)
 
-At the budget each arm contributes approximately **333 rural** and **667 urban** participants.
-Subgroup power is the same calculation at a smaller n.
+Each arm contributes about **`r n_rural` rural** and **`r n_urban` urban**
+participants. This is the same within-stratum power calculation at the smaller n,
+at the exploratory unadjusted alpha = 0.05.
 
 ```{r t3, cache = TRUE}
 baselines <- c(0.25, 0.30, 0.35, 0.40, 0.45, 0.50)
@@ -354,9 +318,9 @@ T3 <- expand.grid(control = baselines, diff = effects)
 T3 <- T3[order(T3$control, T3$diff), ]
 T3$active <- T3$control + T3$diff
 
-T3$rural <- mapply(function(p0, p1) power.prop.test(n_rural, p0, p1, alpha_2)$power,
+T3$rural <- mapply(function(p0, p1) power.prop.test(n_rural, p0, p1, alpha)$power,
                    T3$control, T3$active)
-T3$urban <- mapply(function(p0, p1) power.prop.test(n_urban, p0, p1, alpha_2)$power,
+T3$urban <- mapply(function(p0, p1) power.prop.test(n_urban, p0, p1, alpha)$power,
                    T3$control, T3$active)
 ```
 
@@ -364,17 +328,17 @@ T3$urban <- mapply(function(p0, p1) power.prop.test(n_urban, p0, p1, alpha_2)$po
 kable(data.frame(
   Control = pct(T3$control),
   Active  = pct(T3$active),
-  `Diff (pp)` = T3$diff * 100,
-  `Rural (333/arm)` = sprintf("%.3f", T3$rural),
-  `Urban (667/arm)` = sprintf("%.3f", T3$urban),
+  `Diff (pp)`                    = T3$diff * 100,
+  `Rural (172/arm)` = sprintf("%.3f", T3$rural),
+  `Urban (345/arm)` = sprintf("%.3f", T3$urban),
   check.names = FALSE
-), caption = "Analytical power within subgroups at the available budget, alpha = 0.025.")
+), caption = "Within-subgroup power at the design, exploratory alpha = 0.05.")
 ```
 
 ```{r t3-plot, echo = TRUE}
 pd <- rbind(
-  data.frame(T3[c("control", "diff")], power = T3$rural, subgroup = "Rural (333/arm)"),
-  data.frame(T3[c("control", "diff")], power = T3$urban, subgroup = "Urban (667/arm)")
+  data.frame(T3[c("control", "diff")], power = T3$rural, subgroup = "Rural (172/arm)"),
+  data.frame(T3[c("control", "diff")], power = T3$urban, subgroup = "Urban (345/arm)")
 )
 ggplot(pd, aes(diff * 100, power, colour = factor(control * 100), group = control)) +
   geom_hline(yintercept = 0.80, linetype = 2, colour = "grey45") +
@@ -383,13 +347,14 @@ ggplot(pd, aes(diff * 100, power, colour = factor(control * 100), group = contro
   scale_y_continuous(limits = c(0, 1)) +
   labs(x = "Absolute difference vs. control (percentage points)",
        y = "Power", colour = "Control\nrate (%)",
-       caption = paste0( "Dashed line = 80% power. Two-sided alpha = ", alpha_2, "." )) +
+       caption = "Dashed line = 80% power. Exploratory two-sided alpha = 0.05.") +
   theme_minimal(base_size = 11)
 ```
 
 ## Minimum detectable effect
 
-The minimum detectable difference is the smallest positive absolute difference that gives the specified target power under the analytical approximation.
+The smallest positive absolute difference giving 80% power under the analytical
+approximation.
 
 ```{r mde}
 mde <- function(n, p0, alpha, target = 0.80) {
@@ -398,41 +363,174 @@ mde <- function(n, p0, alpha, target = 0.80) {
 }
 mde_tab <- data.frame(
   Control = pct(controls),
-  `Full arm (1000)` = sprintf("%.1f", sapply(controls, function(p) mde(n_arm, p, alpha_2) * 100)),
-  `Urban (667)`     = sprintf("%.1f", sapply(controls, function(p) mde(n_urban, p, alpha_2) * 100)),
-  `Rural (333)`     = sprintf("%.1f", sapply(controls, function(p) mde(n_rural, p, alpha_2) * 100)),
+  `Full arm (517), alpha = 0.0167` = sprintf("%.1f", sapply(controls, function(p) mde(n_arm,   p, alpha_3) * 100)),
+  `Urban (345), alpha = 0.05`      = sprintf("%.1f", sapply(controls, function(p) mde(n_urban, p, alpha)   * 100)),
+  `Rural (172), alpha = 0.05`      = sprintf("%.1f", sapply(controls, function(p) mde(n_rural, p, alpha)   * 100)),
   check.names = FALSE
 )
 ```
 
 ```{r mde-table, echo = FALSE}
 kable(mde_tab, row.names = FALSE,
-      caption = paste0( "Minimum detectable difference (percentage points) at 80% power, ", 
-          "two-sided alpha = ", alpha_2, "." )
-)
+      caption = "Minimum detectable difference (percentage points) at 80% power. Primary at alpha = 0.0167; subgroups exploratory at alpha = 0.05.")
 ```
-
-## Headline for the LOI
 
 ```{r headline, echo = FALSE, results = "asis"}
 cat(sprintf(
-"> With 3000 participants randomised 1:1:1, each active-vs-control comparison has
-80%% power to detect an absolute difference of **%.1f percentage points** against
-a 40%% control event rate (two-sided alpha = 0.025, Bonferroni-adjusted for two
-primary comparisons). Within the prespecified subgroups, the corresponding
-minimum detectable differences are **%.1f pp** in the urban stratum (667/arm) and
-**%.1f pp** in the rural stratum (333/arm).\n",
-mde(n_arm, 0.40, alpha_2) * 100,
-mde(n_urban, 0.40, alpha_2) * 100,
-mde(n_rural, 0.40, alpha_2) * 100))
+"> With %d participants per arm (%d total, randomised 1:1:1), each pairwise
+comparison has 80%% power to detect a 10 percentage point difference between
+adjacent strategies against a 30/40/50%% retention gradient (two-sided
+alpha = 0.0167, Bonferroni for three pairwise comparisons). The binding
+comparison is 40%% vs 50%%, requiring %d per arm. Within the prespecified
+exploratory subgroups (%d rural, %d urban per arm), the minimum detectable
+differences against a 40%% control rate are **%.1f pp** (urban) and **%.1f pp**
+(rural) at an unadjusted alpha = 0.05.\n",
+n_arm, 3 * n_arm, req_n(0.40, 0.50, alpha_3), n_rural, n_urban,
+mde(n_urban, 0.40, alpha) * 100, mde(n_rural, 0.40, alpha) * 100))
 ```
 
-## Notes for reuse
+# Continuous outcome: proportion of days covered (PDC)
 
+PDC is bounded in [0, 1]. For a two-sample t-test the required sample size
+depends only on the effect size (delta) and the standard deviation (sigma), **not
+on the baseline mean**. So whether the baseline PDC is 30% or 50%, the required n
+is unchanged; the baseline matters only through its effect on the plausible SD.
+Because PDC is bounded, its SD cannot exceed 0.50, and that ceiling is reached
+only by a perfectly split 0/1 distribution.
+
+The analysis published source (Lynch 2024) reports medians only, so the SD below
+is a sensitivity input that should be fixed from preliminary patient-level data.
+
+```{r pdc-params}
+pdc_sds    <- c(0.25, 0.30, 0.35, 0.40, 0.45, 0.50)
+pdc_deltas <- c(0.050, 0.075, 0.100, 0.125, 0.150)
+
+## continuous analogue of req_n(); distinct name, no shadowing.
+req_n_t <- function(sd, delta, alpha, target = 0.80)
+  ceiling(power.t.test(delta = delta, sd = sd, sig.level = alpha, power = target)$n)
+```
+
+## Table 4 — required n per arm (80% power, alpha = 0.0167)
+
+```{r pdc-n}
+Nt <- outer(pdc_sds, pdc_deltas,
+            Vectorize(function(sd, d) req_n_t(sd, d, alpha_3)))
+dimnames(Nt) <- list(SD = sprintf("%.2f", pdc_sds),
+                     Effect = paste0(pdc_deltas * 100, "pt"))
+
+## sanity guard: n falls as the effect grows (along rows) and rises as the SD
+## grows (down columns). A failure here means an argument was passed in the
+## wrong slot.
+stopifnot(all(apply(Nt, 1, diff) < 0))   # bigger effect -> fewer patients
+stopifnot(all(apply(Nt, 2, diff) > 0))   # bigger SD     -> more patients
+
+kable(Nt, caption = "PDC: required n per arm for 80% power, two-sided alpha = 0.0167.")
+```
+
+## Table 5 — power at the design n (517/arm, alpha = 0.0167)
+
+```{r pdc-power}
+Pt <- outer(pdc_sds, pdc_deltas,
+            Vectorize(function(sd, d)
+              round(power.t.test(n = n_arm, delta = d, sd = sd, sig.level = alpha_3)$power, 2)))
+dimnames(Pt) <- list(SD = sprintf("%.2f", pdc_sds),
+                     Effect = paste0(pdc_deltas * 100, "pt"))
+
+kable(Pt, caption = "PDC: power at 517/arm, two-sided alpha = 0.0167.")
+```
+
+At 517/arm the trial has at least 80% power for a 10-point PDC difference for any
+SD up to about 0.45, so PDC is well supported as a primary outcome on power
+grounds. PDC is usually bimodal, so a beta or fractional-logit model is more
+defensible than a plain t-test; the t-test here is a power approximation.
+
+# Effect modification: rural vs. urban
+
+Two different questions, with very different costs.
+
+- **Within-subgroup:** does the strategy work within rural, and within urban?
+- **Interaction:** is the treatment effect *different* between rural and urban?
+  This is a contrast of two differences, so its variance adds both subgroups'
+  variances, and the uneven 1/3 to 2/3 split adds a further `1/f + 1/(1-f)`
+  penalty. It is far more expensive than either within-subgroup test.
+
+```{r interaction}
+alpha_sub <- 0.05                       # exploratory, unadjusted
+zc <- qnorm(1 - alpha_sub / 2)
+zb <- qnorm(0.80)
+
+## Full two-sided power for an interaction of size d given its SE. The one-tail
+## version pnorm(d/se - zc) omits the wrong-direction tail (~2e-4 here), so this
+## is the correct form though it changes no reported number.
+pow_int <- function(d, se) pnorm(-zc - d / se) + 1 - pnorm(zc - d / se)
+
+p_c <- 0.30; p_t <- 0.40                # representative control and active rates
+
+## Interaction SE for the binary outcome. Takes each subgroup's own rates;
+## defaults to a common pair. Binomial variance is flat over 0.30 to 0.55, so
+## the common pair is within ~0.5 pt of any rates yielding the same interaction.
+se_int_bin <- function(pcr, ptr, pcu, ptu, nr = n_rural, nu = n_urban) {
+  Vr <- pcr * (1 - pcr) + ptr * (1 - ptr)
+  Vu <- pcu * (1 - pcu) + ptu * (1 - ptu)
+  sqrt(Vr / nr + Vu / nu)
+}
+
+## ---- binary summary row ----
+bin_row <- data.frame(
+  Outcome = "Binary, 30% vs 40%",
+  `Within rural`     = sprintf("%.2f", power.prop.test(n_rural, p_c, p_t, sig.level = alpha_sub)$power),
+  `Within urban`     = sprintf("%.2f", power.prop.test(n_urban, p_c, p_t, sig.level = alpha_sub)$power),
+  `Interaction MDI (pp)`   = sprintf("%.1f", (zc + zb) * se_int_bin(p_c, p_t, p_c, p_t) * 100),
+  `Power, 10pt interaction` = sprintf("%.2f", pow_int(0.10, se_int_bin(p_c, p_t, p_c, p_t))),
+  check.names = FALSE
+)
+
+## ---- continuous rows, across SD ----
+cont_rows <- do.call(rbind, lapply(c(0.35, 0.40, 0.45, 0.50), function(sd) {
+  se_c <- sd * sqrt(2 / n_rural + 2 / n_urban)
+  data.frame(
+    Outcome = sprintf("PDC, SD = %.2f", sd),
+    `Within rural`     = sprintf("%.2f", power.t.test(n = n_rural, delta = 0.10, sd = sd, sig.level = alpha_sub)$power),
+    `Within urban`     = sprintf("%.2f", power.t.test(n = n_urban, delta = 0.10, sd = sd, sig.level = alpha_sub)$power),
+    `Interaction MDI (pp)`   = sprintf("%.1f", (zc + zb) * se_c * 100),
+    `Power, 10pt interaction` = sprintf("%.2f", pow_int(0.10, se_c)),
+    check.names = FALSE
+  )
+}))
+
+kable(rbind(bin_row, cont_rows),
+      caption = "Within-subgroup vs. interaction power, exploratory alpha = 0.05. MDI = minimum detectable difference in effects.")
+```
+
+```{r interaction-n, echo = TRUE}
+## Required n per arm to power the BINARY interaction at 80%, for context.
+V <- p_c * (1 - p_c) + p_t * (1 - p_t)
+n_int <- (zc + zb)^2 * V * (1 / f_rural + 1 / (1 - f_rural)) / 0.10^2
+cat(sprintf("Binary interaction: 80%% power for a 10pt difference in effects needs ~%.0f/arm (~%.0f total), about %.1fx the trial.\n",
+            ceiling(n_int), ceiling(n_int) * 3, ceiling(n_int) / n_arm))
+
+## Sanity guard: detecting a DIFFERENCE in effects must be harder than
+## detecting the effect itself within a subgroup. If this fails, the
+## interaction SE has been built wrong.
+mdi_b   <- (zc + zb) * se_int_bin(p_c, p_t, p_c, p_t)
+mde_val <- power.prop.test(n = n_rural, p1 = p_c, power = 0.80, sig.level = alpha_sub)$p2 - p_c
+stopifnot(mdi_b > mde_val)
+```
+
+The three-arm structure means a full effect-modification analysis has three
+pairwise interaction contrasts (1v2, 2v3, 1v3), each powered the same or worse
+than the one above, so one representative contrast is a sufficient and
+conservative summary. The interaction is not powered on either outcome, so the
+rural/urban comparison should be framed as exploratory and hypothesis-generating.
+
+# Notes for reuse
+
+- **Design vs. budget.** Set `n_arm` once at the top. 517/arm is the proposed
+  design (binding comparison at alpha = 0.0167); set it to 1000 to report at the
+  budget ceiling.
 - **Unequal allocation.** Give `simulate_one()` separate arm sizes and pass both
   to `power_exact()`, which already takes `n1` and `n0`.
 - **A different test.** Swap `prop.test()` for `fisher.test()` or a logistic
-  model — but note the exact enumeration is specific to the uncorrected
+  model, but note the exact enumeration is specific to the uncorrected
   chi-square test, so it stops being the right yardstick.
-- **Subgroups** need nothing new: run the same calculation at the stratum size.
-
+- **Subgroups** need nothing new: the same calculation at the stratum size.

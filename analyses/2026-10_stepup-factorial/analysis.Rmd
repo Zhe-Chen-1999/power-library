@@ -1,0 +1,417 @@
+---
+title: "STEP UP: power simulation for a 2x2 factorial trial"
+subtitle: "PAD community screening; GDMT score and daily step count as co-primary outcomes"
+author: "Zhe Chen"
+date: "October 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 5, dpi = 130)
+options(scipen = 999, digits = 4)
+library(knitr)
+```
+
+# The question
+
+STEP UP is a 2x2 factorial trial in screen-positive adults (ABI < 0.9) recruited at
+community events.
+
+| | |
+|---|---|
+| **Factor A** | PAD patient activation program vs usual care |
+| **Factor B** | gamification + automated coaching vs feedback-only control |
+| **Endpoint A** | PAD GDMT score at 12 months, tests the main effect of A |
+| **Endpoint B** | mean daily step count at 12 months, tests the main effect of B |
+
+**Estimand: the marginal main effect.** The mean difference between everyone
+assigned the intervention and everyone assigned its control, averaged over
+assignment to the other factor. Every randomised participant therefore contributes
+to both hypotheses, rather than three quarters of them contributing to each.
+
+**Multiplicity.** The two hypotheses concern different interventions and different
+outcomes, so they are treated as two separate confirmatory questions, each tested
+two-sided at 0.05 with its 95% CI, with no multiplicity adjustment. This rests on
+the scientific assumption that B has no effect on outcome A and A has none on
+outcome B; sensitivity to that assumption is checked below via the `cross_effect`
+and `interaction` arguments of the generators.
+
+**Analysis.** ANCOVA of the 12-month value on the baseline value, rather than
+modelling change from baseline, which is more powerful at any positive
+baseline-to-follow-up correlation.
+
+# Assumptions
+
+```{r design-constants}
+## =====================================================================
+## DESIGN CONSTANTS (fixed by the protocol)
+## =====================================================================
+N          <- 232      # participants randomized
+dropout    <- 0.10     # assumed proportion lost to follow-up at 12 months
+alpha      <- 0.05     # two-sided level, per confirmatory hypothesis
+NSIM_GRID  <- 2000     # replicates per scenario
+SEED       <- 2026     # fixes every table below
+steps_mean <- 4385     # GAMEPAD baseline mean daily steps
+steps_sd   <- 2041     # GAMEPAD baseline WITHIN-CELL SD of daily steps
+m_cell     <- N * (1 - dropout) / 4   # expected ANALYZED participants per cell
+
+## Monte Carlo standard error of an estimated power
+mcse <- function(p, n) sqrt(p * (1 - p) / n)
+
+cat(sprintf("Analyzed per cell: %.1f   |   total analyzed: %.0f   |   MCSE at power 0.9: %.4f\n",
+            m_cell, 4*m_cell, mcse(0.9, NSIM_GRID)))
+```
+
+# Machinery
+
+## Randomisation
+
+```{r randomisation}
+## Exact 1:1:1:1 allocation, matching the grant's permuted blocks of 12
+## (3 participants per cell per block). Effect coding a, b in {-1/2, +1/2} makes
+## the regression coefficients the MARGINAL MAIN EFFECTS directly: a one-unit
+## change in `a` is the whole distance from A = 0 to A = 1.
+make_trial <- function(N) {
+  stopifnot(N %% 4 == 0)                        # exact balance needs N divisible by 4
+  cell <- rep(1:4, each = N / 4)[sample(N)]     # equal cell sizes, then shuffled
+  A <- c(0, 0, 1, 1)[cell]                      # cell order: A0B0, A0B1, A1B0, A1B1
+  B <- c(0, 1, 0, 1)[cell]
+  data.frame(A = A, B = B,
+             a = A - 0.5,                       # effect code for activation
+             b = B - 0.5)                       # effect code for gamification
+}
+```
+
+## Outcome 1: daily steps
+
+```{r gen-steps}
+## Generates (x, y) with Var(y) = sd_y^2 and Cor(x, y) = rho exactly, so the
+## ANCOVA residual SD is sd_y * sqrt(1 - rho^2). That identity is what the
+## closed-form cross-check at the end relies on.
+gen_steps <- function(d,
+                      sd_y  = steps_sd,   # WITHIN-CELL SD of daily steps at both times
+                      rho   = 0.60,       # WITHIN-CELL baseline-to-12-month correlation
+                      eff_B = 800,        # gamification main effect (the target)
+                      eff_A = 0,          # cross-effect of activation on steps
+                      gamma = 0) {        # A x B interaction on steps
+  stopifnot(rho > -1, rho < 1, sd_y > 0)
+  n <- nrow(d)
+  x <- rnorm(n, steps_mean, sd_y)                        # baseline mean daily steps
+  y <- steps_mean +                                      # grand mean
+    rho * (x - steps_mean) +                             # regression toward baseline
+    eff_B * d$b + eff_A * d$a + gamma * d$a * d$b +      # treatment shifts of the mean
+    rnorm(n, 0, sd_y * sqrt(1 - rho^2))                  # residual at the ANCOVA SD
+  data.frame(x = x, y = y)
+}
+```
+
+## Outcome 2: PAD GDMT score
+
+The score is `therapies taken / therapies indicated`, so it is **emergent** from a
+medication-level model rather than set directly. The lever is the *initiation
+uplift*: the absolute increase in the probability that an eligible, untreated
+patient starts a therapy under activation.
+
+```{r gen-gdmt}
+MEDS <- c("antiplatelet", "statin", "ace_arb", "cessation", "sglt2", "glp1")
+
+P0_DEFAULT <- c(antiplatelet = 0.36, statin = 0.33, ace_arb = 0.38,
+                cessation    = 0.15, sglt2  = 0.12, glp1    = 0.12)
+
+## Calibrate the logit intercept so the MARGINAL prevalence of each therapy among
+## eligible participants equals the requested p0 after averaging over the shared
+## engagement term. Solves E[plogis(e + c)] = p0 on an equal-probability grid.
+calibrate_intercept <- function(p, eng_sd, nq = 201) {
+  if (eng_sd <= 0) return(qlogis(p))                                  # no engagement
+  gh <- qnorm(seq(0.5 / nq, 1 - 0.5 / nq, length.out = nq)) * eng_sd
+  uniroot(function(cc) mean(plogis(gh + cc)) - p, c(-12, 12))$root
+}
+
+## Build the fixed pieces of a scenario once (intercepts + control initiation
+## rates) so the per-replicate generator does no root-finding.
+gdmt_scenario <- function(p0 = P0_DEFAULT, retention = 0.90, engagement_sd = 1.0) {
+  stopifnot(length(p0) == 6, all(p0 > 0 & p0 < 1),
+            retention >= 0, retention <= 1, engagement_sd >= 0)
+  ## Control initiation chosen so prevalence is stationary absent intervention:
+  ##   p = p*retention + (1-p)*start  =>  start = p(1-retention)/(1-p)
+  ## Without this the control arm would drift and contaminate the comparison.
+  list(p0        = p0,
+       cc        = vapply(p0, calibrate_intercept, numeric(1), eng_sd = engagement_sd),
+       s_ctrl    = pmin(pmax(p0 * (1 - retention) / (1 - p0), 0), 1),
+       retention = retention,
+       eng_sd    = engagement_sd)
+}
+
+## Clipping diagnostic. Resettable, so the rate reported under a table describes
+## THAT table rather than everything run since the session started.
+.clip <- new.env(parent = emptyenv())
+clip_reset <- function() { .clip$n <- 0; .clip$tot <- 0; invisible(NULL) }
+clip_rate  <- function() 100 * .clip$n / max(.clip$tot, 1)
+clip_reset()
+
+gen_gdmt <- function(d, sc = gdmt_scenario(),
+                     ## --- population composition (drives the DENOMINATOR) ---
+                     p_htn   = 0.75,   # hypertension    -> ACEi/ARB indicated
+                     p_dm    = 0.40,   # diabetes        -> SGLT2i + GLP-1 indicated
+                     p_smoke = 0.30,   # current smoking -> cessation Rx indicated
+                     ## --- intervention effects, on the INITIATION probability ---
+                     uplift  = 0.115,  # absolute increase in initiation under activation
+                     interaction_uplift = 0,  # extra initiation when BOTH A and B assigned
+                     cross_effect_B     = 0   # initiation effect of gamification alone
+) {
+  stopifnot(p_htn >= 0, p_htn <= 1, p_dm >= 0, p_dm <= 1, p_smoke >= 0, p_smoke <= 1)
+  n <- nrow(d)
+
+  ## ---- ELIGIBILITY: which therapies are indicated for each person ----
+  dm   <- rbinom(n, 1, p_dm)
+  elig <- cbind(antiplatelet = 1,                      # indicated for all PAD patients
+                statin       = 1,                      # indicated for all PAD patients
+                ace_arb      = rbinom(n, 1, p_htn),    # only if hypertensive
+                cessation    = rbinom(n, 1, p_smoke),  # only if current smoker
+                sglt2        = dm,                     # only if diabetic
+                glp1         = dm)                     # only if diabetic
+  k <- rowSums(elig)   # per-person denominator; >= 2 always, so never divides by zero
+
+  ## ---- LATENT ENGAGEMENT: makes therapies correlated within a person ----
+  e <- rnorm(n, 0, sc$eng_sd)
+
+  ## ---- BASELINE PRESCRIBING (calibrated intercepts) ----
+  P0 <- plogis(outer(e, rep(1, 6)) + outer(rep(1, n), sc$cc))
+  M0 <- matrix(rbinom(n * 6, 1, as.vector(P0)), n, 6) * elig    # 1 = taking at baseline
+
+  ## ---- INITIATION PROBABILITY by arm ----
+  ## All effects are absolute increments on the probability scale.
+  p_start_raw <- outer(rep(1, n), sc$s_ctrl) +
+    uplift             * matrix(rep(d$A,       6), n, 6) +   # main effect of A
+    cross_effect_B     * matrix(rep(d$B,       6), n, 6) +   # effect of B alone
+    interaction_uplift * matrix(rep(d$A * d$B, 6), n, 6)     # extra when both
+  p_start <- pmin(pmax(p_start_raw, 0), 1)
+  ## Frequent clipping would mean an implausible scenario, not merely a truncated one.
+  .clip$n   <- .clip$n   + sum(p_start_raw < 0 | p_start_raw > 1)
+  .clip$tot <- .clip$tot + length(p_start_raw)
+
+  ## ---- 12-MONTH STATUS: keep what you had, or start what you lacked ----
+  keep_med  <- matrix(rbinom(n * 6, 1, sc$retention), n, 6)
+  start_med <- matrix(rbinom(n * 6, 1, as.vector(p_start)), n, 6)
+  M1 <- (M0 * keep_med + (1 - M0) * start_med) * elig          # 1 = taking at 12m
+
+  ## ---- THE SCORE: taken / indicated, same denominator at both times ----
+  data.frame(x = rowSums(M0) / k,     # baseline GDMT score
+             y = rowSums(M1) / k,     # 12-month GDMT score
+             k_elig = k)              # denominator, kept for diagnostics
+}
+```
+
+## Analysis and simulation driver
+
+```{r analysis}
+## Factorial ANCOVA: 12-month value on the baseline value, both effect-coded
+## factors, and their interaction. HC2 robust SEs because the GDMT score is a
+## bounded proportion and therefore heteroskedastic; HC2 is valid under any
+## variance structure and is the small-sample-honest member of the HC family.
+analyze <- function(d, dat, term, saturated = TRUE, robust = TRUE) {
+  keep <- runif(nrow(d)) > dropout                         # MCAR dropout mask
+  df   <- data.frame(y = dat$y, x = dat$x, a = d$a, b = d$b)[keep, ]
+  fit  <- lm(if (saturated) y ~ x + a * b else y ~ x + a + b, data = df)
+  if (robust) {
+    X <- model.matrix(fit)
+    r <- residuals(fit)
+    h <- hatvalues(fit)
+    bread <- solve(crossprod(X))                           # (X'X)^-1
+    meat  <- crossprod(X, X * as.vector(r^2 / (1 - h)))    # HC2: e_i^2 / (1 - h_ii)
+    V     <- bread %*% meat %*% bread
+    se <- unname(sqrt(V[term, term]))
+  } else {
+    se <- unname(sqrt(vcov(fit)[term, term]))              # model-based
+  }
+  b <- unname(coef(fit)[term])                             # the main-effect estimate
+  p <- 2 * pt(-abs(b / se), df.residual(fit))              # small-sample t reference
+  setNames(c(b, se, as.numeric(p < alpha), sigma(fit)),
+           c("est", "se", "rej", "resid_sd"))
+}
+
+## Run one scenario nsim times and summarise.
+run_sim <- function(nsim = NSIM_GRID, outcome = c("steps", "gdmt"),
+                    saturated = TRUE, robust = TRUE, sc = NULL, ...) {
+  outcome <- match.arg(outcome)
+  term <- if (outcome == "steps") "b" else "a"   # steps tests B; GDMT tests A
+  if (outcome == "gdmt" && is.null(sc)) sc <- gdmt_scenario()
+  r <- vapply(seq_len(nsim), function(i) {
+    d   <- make_trial(N)
+    dat <- if (outcome == "steps") gen_steps(d, ...) else gen_gdmt(d, sc = sc, ...)
+    analyze(d, dat, term, saturated, robust)
+  }, numeric(4))
+  p <- mean(r["rej", ])                          # empirical rejection rate = power
+  c(power    = p,
+    mcse     = mcse(p, nsim),
+    mean_est = mean(r["est", ]),                 # bias check
+    mean_se  = mean(r["se", ]),                  # average model SE
+    emp_sd   = sd(r["est", ]),                   # empirical SD of the estimate
+    resid_sd = mean(r["resid_sd", ]))
+}
+```
+
+## Closed-form main effect, for cross-checking
+
+With effect coding the main effect has $\mathrm{Var}(\hat\beta) = \sigma^2 / m$
+where $m$ is the analyzed count per cell, because $\mathrm{Var}(a) = 1/4$ and the
+total analyzed is $4m$. The reference distribution is a noncentral $t$.
+
+```{r closed-form}
+an <- function(delta, resid_sd, m = m_cell, df = 4*m_cell - 5, lev = alpha) {
+  se <- resid_sd * sqrt(1 / m)
+  tc <- qt(1 - lev / 2, df)
+  1 - pt(tc, df, delta / se) + pt(-tc, df, delta / se)
+}
+```
+
+# Results
+
+## Daily steps: main effect of gamification (Factor B)
+
+For steps the closed form is fully analytic, because the generator fixes the
+ANCOVA residual SD at `steps_sd * sqrt(1 - rho^2)`.
+
+```{r steps-grid, cache=TRUE}
+set.seed(SEED)
+effs <- c(500, 600, 700, 800, 1000)
+rhos <- c(0.4, 0.6, 0.8)
+steps_tab <- do.call(rbind, lapply(effs, function(eff) {
+  row <- data.frame(`Effect (steps/day)` = eff, check.names = FALSE)
+  for (rr in rhos) {
+    s <- run_sim(NSIM_GRID, "steps", sd_y = steps_sd, rho = rr, eff_B = eff)
+    a <- an(eff, steps_sd * sqrt(1 - rr^2))
+    row[[sprintf("rho = %.1f (sim)", rr)]]   <- sprintf("%.3f", s["power"])
+    row[[sprintf("rho = %.1f (exact)", rr)]] <- sprintf("%.3f", a)
+  }
+  row
+}))
+```
+
+```{r steps-table, echo=FALSE}
+kable(steps_tab, row.names = FALSE, align = "rrrrrrr", caption =
+  sprintf("Power for the gamification main effect on daily steps. Simulated (%s replicates) beside the closed form. MCSE about %.3f at power 0.9.",
+          format(NSIM_GRID, big.mark = ","), mcse(0.9, NSIM_GRID)))
+```
+
+At the grant's target of 800 steps/day and a baseline-to-12-month correlation of
+0.6, power is about 94%.
+
+## GDMT score: main effect of activation (Factor A)
+
+The score difference is emergent, so the table reports the resulting `score_diff`
+alongside the uplift that produced it. The closed-form column here is
+*semi*-analytic: it takes the residual SD and the realised effect from the
+simulation and asks whether the rejection rate is what that SD and effect imply.
+It checks the analysis, not the data-generating model.
+
+```{r gdmt-grid, cache=TRUE}
+set.seed(SEED + 1)
+clip_reset()
+sc_default <- gdmt_scenario()
+gdmt_tab <- do.call(rbind, lapply(c(0.06, 0.08, 0.10, 0.115, 0.14), function(u) {
+  r <- run_sim(NSIM_GRID, "gdmt", sc = sc_default, uplift = u)
+  data.frame(
+    Uplift          = sprintf("%.3f", u),
+    `Score diff`    = sprintf("%.3f", r["mean_est"]),
+    `SE`            = sprintf("%.4f", r["mean_se"]),
+    `Power (sim)`   = sprintf("%.3f", r["power"]),
+    `Power (exact)` = sprintf("%.3f", an(r["mean_est"], r["resid_sd"])),
+    `MC SE`         = sprintf("%.3f", r["mcse"]),
+    check.names = FALSE)
+}))
+gdmt_clip <- clip_rate()
+```
+
+```{r gdmt-table, echo=FALSE}
+kable(gdmt_tab, row.names = FALSE, align = "rrrrrr", caption =
+  "Power for the activation main effect on the GDMT score, by initiation uplift.")
+cat(sprintf("\nProbability clipping over this table: %.3f%% of initiation probabilities were clipped to [0,1].\n", gdmt_clip))
+```
+
+At uplift = 0.115 the score difference comes out near 0.08, which is what the
+grant states.
+
+## Sensitivity: baseline prescribing level
+
+The single most influential assumption. A well-treated population leaves less room
+for activation to raise the score, a ceiling effect.
+
+```{r gdmt-prescribing, cache=TRUE}
+set.seed(SEED + 2)
+clip_reset()
+prescribing <- list(
+  "low (0.75x default)"   = P0_DEFAULT * 0.75,
+  "default (Berger 2017)" = P0_DEFAULT,
+  "high (1.5x default)"   = pmin(P0_DEFAULT * 1.5, 0.95))
+pres_tab <- do.call(rbind, lapply(names(prescribing), function(nm) {
+  sc <- gdmt_scenario(p0 = prescribing[[nm]])
+  r  <- run_sim(NSIM_GRID, "gdmt", sc = sc, uplift = 0.115)
+  gg <- gen_gdmt(make_trial(8000), sc = sc, uplift = 0.115)   # describe the score
+  data.frame(Scenario = nm,
+             `Mean baseline score` = sprintf("%.3f", mean(gg$x)),
+             `Score diff`          = sprintf("%.3f", r["mean_est"]),
+             `Power`               = sprintf("%.3f", r["power"]),
+             check.names = FALSE)
+}))
+```
+
+```{r gdmt-prescribing-table, echo=FALSE}
+kable(pres_tab, row.names = FALSE, align = "lrrr", caption =
+  "Sensitivity to the baseline prescribing level, uplift fixed at 0.115.")
+```
+
+## Sensitivity: cross-effect and interaction
+
+This is where the no-multiplicity-adjustment argument gets tested. If gamification
+moves the GDMT score on its own, or if the two interventions interact, the
+marginal main effect is no longer a clean read of activation alone.
+
+```{r gdmt-cross, cache=TRUE}
+set.seed(SEED + 3)
+clip_reset()
+cross_tab <- do.call(rbind, list(
+  local({ r <- run_sim(NSIM_GRID, "gdmt", sc = sc_default, uplift = 0.115)
+          data.frame(Scenario = "none", `Score diff` = sprintf("%.3f", r["mean_est"]),
+                     Power = sprintf("%.3f", r["power"]), check.names = FALSE) }),
+  local({ r <- run_sim(NSIM_GRID, "gdmt", sc = sc_default, uplift = 0.115, cross_effect_B = 0.05)
+          data.frame(Scenario = "cross_B = 0.05", `Score diff` = sprintf("%.3f", r["mean_est"]),
+                     Power = sprintf("%.3f", r["power"]), check.names = FALSE) }),
+  local({ r <- run_sim(NSIM_GRID, "gdmt", sc = sc_default, uplift = 0.115, interaction_uplift = 0.05)
+          data.frame(Scenario = "interaction = 0.05", `Score diff` = sprintf("%.3f", r["mean_est"]),
+                     Power = sprintf("%.3f", r["power"]), check.names = FALSE) })))
+```
+
+```{r gdmt-cross-table, echo=FALSE}
+kable(cross_tab, row.names = FALSE, align = "lrr", caption =
+  "Sensitivity to a cross-effect of B on the GDMT score and to an A-by-B interaction, uplift 0.115.")
+```
+
+Because the factors are effect-coded and the model is saturated, a pure
+cross-effect of B leaves the A main effect unbiased; an A-by-B interaction shifts
+the marginal main effect by half the interaction, which is the behaviour to watch.
+
+# Notes for reuse
+
+- **Reproducibility.** Every table sets its own seed. Without `set.seed()` the
+  grid moves between knits and small power differences cannot be read.
+- **The estimand is the marginal main effect.** That is what effect coding
+  (`a, b` in `{-1/2, +1/2}`) buys: the coefficient is the full A = 0 to A = 1
+  distance averaged over B. Dummy coding would make it a simple effect at B = 0.
+- **Changing the outcome.** `gen_steps()` is a plain ANCOVA generator; swap it for
+  anything returning `(x, y)`. `gen_gdmt()` is the unusual one, because the score
+  is emergent from six correlated medication indicators, so the effect size cannot
+  be set directly and must be calibrated through `uplift`.
+- **Changing N.** `make_trial()` requires `N %% 4 == 0` for exact balance. `m_cell`
+  and the closed-form `df` follow from `N` and `dropout` automatically.
+- **The closed form is only fully analytic for steps.** For the GDMT score it
+  consumes the simulated residual SD and realised effect, so it validates the
+  analysis stage, not the generator. Treat a mismatch there as a signal about
+  `analyze()`, not about the medication model.
