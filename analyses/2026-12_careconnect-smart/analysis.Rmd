@@ -77,8 +77,8 @@ example "proactive check-in, then navigation plus telehealth if they call" versu
 Three sets of parameters fully determine the design:
 
 - $\pi(a_1) = P(R = 1 \mid A_1 = a_1)$, the callback rate under each stage-1 arm.
-- $\mu_0(a_1) = E[Y \mid A_1 = a_1, R = 0]$, retention among non-callers.
-- $\mu_1(a_1, a_2) = E[Y \mid A_1 = a_1, R = 1, A_2 = a_2]$, retention among callers.
+- $\mu_0(a_1) = E[Y \mid A_1 = a_1, R = 0]$, retention among non-callers under stage 1 $a_1$.
+- $\mu_1(a_1, a_2) = E[Y \mid A_1 = a_1, R = 1, A_2 = a_2]$, retention among callers under stage 1 $a_1$ and stage 2 $a_2$.
 
 ```{r core-params}
 ## ============================================================================
