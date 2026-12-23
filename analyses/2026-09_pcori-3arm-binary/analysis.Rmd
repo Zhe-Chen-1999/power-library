@@ -1,6 +1,5 @@
 ---
 title: "PCORI three-arm pragmatic trial: power and sample size"
-subtitle: "6-month MOUD retention (binary) and proportion of days covered (continuous)"
 author: "Zhe Chen"
 date: "December 2026"
 output:
@@ -30,8 +29,6 @@ equal 1:1:1 allocation:
 2. Proactive navigation
 3. Proactive navigation plus telehealth follow-up
 
-(Arm labels follow the application text. If the LOI used different names, reconcile here.)
-
 Two candidate outcomes:
 
 - Six-month treatment retention (binary).
@@ -53,15 +50,13 @@ useful, since the multiplicity strategy is a protocol decision.
 
 The design sample size of **517 per arm (1,551 total)** is the required n for the
 *binding* primary comparison, arm 2 versus arm 3 (40% vs 50%), at alpha = 0.0167
-and 80% power. It sits comfortably under the 3,000-patient budget ceiling
-(1,000 per arm). Subgroup analyses are treated as exploratory at an unadjusted
+and 80% power. Subgroup analyses are treated as exploratory at an unadjusted
 alpha = 0.05.
 
 ## Assumptions
 
 ```{r params}
-n_arm   <- 517          # DESIGN n per arm (1,551 total). Budget ceiling is 1000/arm.
-                        # To report at the budget instead, set n_arm <- 1000.
+n_arm   <- 517          # DESIGN n per arm (1,551 total). 
 f_rural <- 1/3          # rural fraction (urban is 1 - f_rural)
 
 alpha   <- 0.05
@@ -392,7 +387,7 @@ mde(n_urban, 0.40, alpha) * 100, mde(n_rural, 0.40, alpha) * 100))
 # Continuous outcome: proportion of days covered (PDC)
 
 PDC is bounded in [0, 1]. For a two-sample t-test the required sample size
-depends only on the effect size (delta) and the standard deviation (sigma), **not
+depends only on the effect size and the standard deviation, **not
 on the baseline mean**. So whether the baseline PDC is 30% or 50%, the required n
 is unchanged; the baseline matters only through its effect on the plausible SD.
 Because PDC is bounded, its SD cannot exceed 0.50, and that ceiling is reached
@@ -441,8 +436,7 @@ kable(Pt, caption = "PDC: power at 517/arm, two-sided alpha = 0.0167.")
 
 At 517/arm the trial has at least 80% power for a 10-point PDC difference for any
 SD up to about 0.45, so PDC is well supported as a primary outcome on power
-grounds. PDC is usually bimodal, so a beta or fractional-logit model is more
-defensible than a plain t-test; the t-test here is a power approximation.
+grounds. 
 
 # Effect modification: rural vs. urban
 
@@ -526,11 +520,9 @@ rural/urban comparison should be framed as exploratory and hypothesis-generating
 # Notes for reuse
 
 - **Design vs. budget.** Set `n_arm` once at the top. 517/arm is the proposed
-  design (binding comparison at alpha = 0.0167); set it to 1000 to report at the
-  budget ceiling.
+  design (binding comparison at alpha = 0.0167).
 - **Unequal allocation.** Give `simulate_one()` separate arm sizes and pass both
   to `power_exact()`, which already takes `n1` and `n0`.
 - **A different test.** Swap `prop.test()` for `fisher.test()` or a logistic
   model, but note the exact enumeration is specific to the uncorrected
   chi-square test, so it stops being the right yardstick.
-- **Subgroups** need nothing new: the same calculation at the stratum size.
