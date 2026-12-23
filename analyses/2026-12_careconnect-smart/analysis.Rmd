@@ -375,7 +375,7 @@ kable(ct, row.names = FALSE, align = "llrr")
 The comparison labelled Aim 3 above is the third row: the stage-1 strategy
 question, asked at the regime level with telehealth held fixed.
 
-## Enrollment against the callback rate
+## Enrollment needed for 80% power against the callback rate
 
 **The callback rate is the assumption that matters most for Aim 2.**
 
