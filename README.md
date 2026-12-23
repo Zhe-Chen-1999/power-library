@@ -10,15 +10,14 @@ from it rather than from scratch.
 |---|---|---|---|---|---|---|
 | **CareConnect SMART** (2026)<br><sub>Adaptive strategy for OUD treatment engagement; 6-month buprenorphine retention</sub><br><sub>Zhe Chen</sub> | Binary | frequentist | 4 embedded regimes | SMART, individually randomised at both stages; non-responders are not re-randomised | Three candidate primary aims (stage-1 main effect, stage-2 effect among responders, regime contrast); regime values by g-formula with delta-method variances; sensitivity to the response rate | [analysis.Rmd](analyses/2026-12_careconnect-smart/analysis.Rmd) |
 | **STEP UP** (2026)<br><sub>PAD community screening; GDMT score and daily step count as co-primary outcomes</sub><br><sub>Zhe Chen</sub> | Continuous | frequentist | 4 (2x2 factorial) | Factorial, individually randomised | Two co-primary marginal main effects, no multiplicity adjustment; ANCOVA with baseline covariate and HC2 robust SE; GDMT score emergent from a medication-level generator; 10% dropout | [analysis.Rmd](analyses/2026-10_stepup-factorial/analysis.Rmd) |
-| **PCORI three-arm** (2026)<br><sub>Three-arm pragmatic trial for OUD treatment engagement; retention and proportion of days covered</sub><br><sub>Zhe Chen</sub> | Binary and continuous | frequentist | 3 | Parallel-arm, individually randomised | Three pairwise comparisons at Bonferroni alpha 0.0167; design n set by the binding adjacent contrast; continuous outcome as a sensitivity over an unreported SD; rural/urban subgroup and interaction power | [analysis.Rmd](analyses/2026-09_pcori-3arm-binary/analysis.Rmd) |
+| **PCORI three-arm** (2026)<br><sub>Three-arm pragmatic trial for OUD treatment engagement; retention and proportion of days covered</sub><br><sub>Zhe Chen</sub> | Binary and continuous | frequentist | 3 | Parallel-arm, individually randomised | Three pairwise comparisons at Bonferroni alpha 0.0167; design n set by the binding adjacent contrast; continuous outcome as a sensitivity over an unreported SD; subgroup and interaction power | [analysis.Rmd](analyses/2026-09_pcori-3arm-binary/analysis.Rmd) |
 | **PARMA** (2025)<br><sub>Pediatric ARDS, high vs low driving pressure; Bayesian time-to-event model for time to hypoxemia resolution</sub><br><sub>Zhe Chen | Time-to-event | Bayesian | 2 | Parallel-arm, individually randomised  | Bayesian survival model with Weibull distribution, fitted in JAGS; death as a competing event; 28-day administrative censoring; posterior probability decision rule | [analysis.Rmd](analyses/2025-09_parma-weibull-bayes/analysis.Rmd) |
 
-> **Two rows, one trial.** *CareConnect SMART* and *PCORI three-arm* are power
+> *CareConnect SMART* and *PCORI three-arm* are power
 > calculations for the same OUD treatment-engagement trial under two different
-> proposed designs. Neither supersedes the other: the three-arm version compares
+> proposed designs. The three-arm version compares
 > fixed strategies, the SMART version compares adaptive ones, and they answer
-> different questions with different estimands. Pick whichever matches the design
-> you are costing.
+> different questions with different estimands. 
 
 ### Column conventions
 
