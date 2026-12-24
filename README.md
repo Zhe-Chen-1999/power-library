@@ -27,14 +27,14 @@ from it rather than from scratch.
 | **Outcome** | Binary / Continuous / Time-to-event / Ordinal / Count |
 | **Framework** | frequentist / Bayesian |
 | **Arms** | Number of arms |
-| **Design** | Parallel-arm / Cluster-randomized / Stepped-wedge / Crossover, and how randomisation works |
+| **Design** | Parallel-arm / Cluster-randomized / Stepped-wedge / Crossover, and how randomization works |
 | **Key design features** | The things that determine whether this analysis is worth copying, e.g., clustering and ICC, repeated measures, multiplicity, competing risks, sample size constraints |
 | **Code** | Link to the analysis document |
 
 ## How the documents are built
 
 **Each analysis is a single self-contained R Markdown file.** Nothing is
-`source()`d — the simulation loop, the data-generating model, and the analysis all live in the file you're reading. 
+`source()`d — the simulation loop, the data-generating model, and the analysis all live in the markdown file. 
 Every function is commented in detail.
 
 They share a common structure:
@@ -57,7 +57,7 @@ They share a common structure:
 
 2. Work through it top to bottom, replacing the numbers. The Assumptions chunk
    is where most of the editing happens; `simulate_one()` (or
-   `simulate_trial()`) is the only function you are likely to rewrite.
+   `simulate_trial()`) is the function you are likely to rewrite.
 
 3. Add a row to the index table above.
 
