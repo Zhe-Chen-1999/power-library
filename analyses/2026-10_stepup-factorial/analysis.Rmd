@@ -32,7 +32,7 @@ STEP UP is a 2x2 factorial trial
 
 **Estimand: the marginal main effect.** The mean difference between everyone
 assigned the intervention and everyone assigned its control, averaged over
-assignment to the other factor. Every randomised participant therefore contributes
+assignment to the other factor. Every randomized participant therefore contributes
 to both hypotheses.
 
 **Multiplicity.** The two hypotheses concern different interventions and different
@@ -70,9 +70,9 @@ cat(sprintf("Analyzed per cell: %.1f   |   total analyzed: %.0f   |   MCSE at po
 
 # Machinery
 
-## Randomisation
+## Randomization
 
-```{r randomisation}
+```{r randomization}
 ## Exact 1:1:1:1 allocation, matching the grant's permuted blocks of 12
 ## (3 participants per cell per block). Effect coding a, b in {-1/2, +1/2} makes
 ## the regression coefficients the MARGINAL MAIN EFFECTS directly: a one-unit
@@ -307,7 +307,7 @@ At the grant's target of 800 steps/day and a baseline-to-12-month correlation of
 
 The score difference is emergent, so the table reports the resulting `score_diff`
 alongside the uplift that produced it. The closed-form column here is
-*semi*-analytic: it takes the residual SD and the realised effect from the
+*semi*-analytic: it takes the residual SD and the realized effect from the
 simulation and asks whether the rejection rate is what that SD and effect imply.
 It checks the analysis, not the data-generating model.
 
