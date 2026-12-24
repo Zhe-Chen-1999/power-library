@@ -1,6 +1,6 @@
 ---
 title: "STEP UP: power simulation for a 2x2 factorial trial"
-subtitle: "PAD community screening; GDMT score and daily step count as co-primary outcomes"
+subtitle: "GDMT score and daily step count as co-primary outcomes"
 author: "Zhe Chen"
 date: "October 2026"
 output:
@@ -21,8 +21,7 @@ library(knitr)
 
 # The question
 
-STEP UP is a 2x2 factorial trial in screen-positive adults (ABI < 0.9) recruited at
-community events.
+STEP UP is a 2x2 factorial trial 
 
 | | |
 |---|---|
@@ -34,7 +33,7 @@ community events.
 **Estimand: the marginal main effect.** The mean difference between everyone
 assigned the intervention and everyone assigned its control, averaged over
 assignment to the other factor. Every randomised participant therefore contributes
-to both hypotheses, rather than three quarters of them contributing to each.
+to both hypotheses.
 
 **Multiplicity.** The two hypotheses concern different interventions and different
 outcomes, so they are treated as two separate confirmatory questions, each tested
@@ -43,9 +42,9 @@ the scientific assumption that B has no effect on outcome A and A has none on
 outcome B; sensitivity to that assumption is checked below via the `cross_effect`
 and `interaction` arguments of the generators.
 
-**Analysis.** ANCOVA of the 12-month value on the baseline value, rather than
-modelling change from baseline, which is more powerful at any positive
-baseline-to-follow-up correlation.
+**Analysis.** ANCOVA of the 12 month value on the baseline value, rather than modelling change from baseline. 
+ANCOVA has smaller variance than the change score unless baseline and follow up are perfectly correlated, 
+and it is never worse than analyzing the 12 month value alone.
 
 # Assumptions
 
@@ -341,8 +340,7 @@ grant states.
 
 ## Sensitivity: baseline prescribing level
 
-The single most influential assumption. A well-treated population leaves less room
-for activation to raise the score, a ceiling effect.
+The single most influential assumption. If most patients are already well treated, there is little room left for activation to raise the score. That is a ceiling effect.
 
 ```{r gdmt-prescribing, cache=TRUE}
 set.seed(SEED + 2)
@@ -370,9 +368,9 @@ kable(pres_tab, row.names = FALSE, align = "lrrr", caption =
 
 ## Sensitivity: cross-effect and interaction
 
-This is where the no-multiplicity-adjustment argument gets tested. If gamification
-moves the GDMT score on its own, or if the two interventions interact, the
-marginal main effect is no longer a clean read of activation alone.
+This is where the no-multiplicity-adjustment argument gets tested. If the two interventions interact, 
+the marginal main effect of activation is an average of two different simple effects, 
+not a clean read of activation alone.
 
 ```{r gdmt-cross, cache=TRUE}
 set.seed(SEED + 3)
@@ -400,18 +398,16 @@ the marginal main effect by half the interaction, which is the behaviour to watc
 
 # Notes for reuse
 
-- **Reproducibility.** Every table sets its own seed. Without `set.seed()` the
-  grid moves between knits and small power differences cannot be read.
-- **The estimand is the marginal main effect.** That is what effect coding
-  (`a, b` in `{-1/2, +1/2}`) buys: the coefficient is the full A = 0 to A = 1
-  distance averaged over B. Dummy coding would make it a simple effect at B = 0.
-- **Changing the outcome.** `gen_steps()` is a plain ANCOVA generator; swap it for
-  anything returning `(x, y)`. `gen_gdmt()` is the unusual one, because the score
-  is emergent from six correlated medication indicators, so the effect size cannot
+- **The estimand is the marginal main effect.** Effect coding
+  (`a, b` in `{-1/2, +1/2}`) makes each coefficient the marginal main effect: the full A = 0 to A = 1
+  difference, averaged over B. Dummy coding would make it a simple effect at B = 0.
+- **Changing the outcome.** `gen_steps()` is a plain ANCOVA generator, so you can swap in 
+  anything that returns `(x, y)`. `gen_gdmt()` is the odd one, because the score
+  comes out of six correlated medication indicators, so the effect size cannot
   be set directly and must be calibrated through `uplift`.
 - **Changing N.** `make_trial()` requires `N %% 4 == 0` for exact balance. `m_cell`
   and the closed-form `df` follow from `N` and `dropout` automatically.
 - **The closed form is only fully analytic for steps.** For the GDMT score it
-  consumes the simulated residual SD and realised effect, so it validates the
+  uses the simulated residual SD and realized effect, so it validates the
   analysis stage, not the generator. Treat a mismatch there as a signal about
   `analyze()`, not about the medication model.
